@@ -1,0 +1,58 @@
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/workspace.xml
+
+# STM32 / embedded build outputs
+**/Debug/
+**/Release/
+**/Objects/
+**/Listings/
+*.elf
+*.hex
+*.bin
+*.map
+*.list
+*.lst
+*.o
+*.obj
+*.d
+*.su
+
+# STM32CubeIDE / Keil user-specific files
+.settings/language.settings.xml
+*.uvguix
+*.uvguix.*
+*.uvgui
+*.uvgui.*
+
+# ESP32: ESP-IDF and PlatformIO generated files
+**/.pio/
+**/.pioenvs/
+**/.piolibdeps/
+**/managed_components/
+**/sdkconfig.old
+**/sdkconfig.*.old
+
+# LicheeRV Nano / Buildroot / Tina Linux build products
+**/buildroot/output/
+**/buildroot/dl/
+**/lichee*/out/
+**/tina*/out/
+*.img
+*.dtb
+*.dtbo
+*.itb
+*.wic
+*.rootfs
+*.sdcard
+*.cpio
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
