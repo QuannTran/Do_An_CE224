@@ -56,3 +56,7 @@ desktop.ini
 *.log
 *.tmp
 *.temp
+
+
+.env
+
