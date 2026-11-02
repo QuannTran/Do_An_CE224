@@ -1,0 +1,47 @@
+
+#ifndef GABENEWELLCLIENT_H
+#define GABENEWELLCLIENT_H
+
+// Arduino phải được include trước các thư viện socket
+#include <Arduino.h>
+
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <errno.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+
+#include "esp_netif.h"
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+
+#define BROADCAST_ADDR "255.255.255.255"
+#define TCP_PORT 5007
+#define UDP_PORT 5000
+
+typedef struct {
+    int sock;
+    QueueHandle_t ipQueue;
+} udp_recv_params_t;
+
+typedef struct {
+    int sock;
+    struct sockaddr_in dest_addr;
+    char *payload;
+} udp_task_params_t;
+
+void recv_udp(void *pvParameters);
+void send_udp(void *pvParameters);
+
+int find_server(char *server_ip);
+
+int tcp_client_setup(char *host_ip);
+
+void tcp_send(int sock, char *payload);
+void tcp_recv(int sock);
+void tcp_close(int sock);
+
+#endif
