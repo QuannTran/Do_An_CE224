@@ -24,6 +24,7 @@ size_t build_json(char *buf, size_t buf_size)
     doc["device"]      = "esp32-01";
     doc["temperature"] = 25.5;
     doc["humidity"]    = 60.0;
+    doc["soil_moisture"] = 45.0;
     doc["timestamp"]   = millis();
 
     return serializeJson(doc, buf, buf_size);
