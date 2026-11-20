@@ -1,5 +1,5 @@
 
-#include "gabenewellclient.h"
+#include "client_protocol.h"
 
 void recv_udp(void *pvParameters)
 {
@@ -202,7 +202,6 @@ int find_server(char *server_ip)
     return (result == pdPASS) ? 0 : -1;
 }
 
-
 int tcp_client_setup(char *host_ip)
 {
     int addr_family = 0;
@@ -218,11 +217,7 @@ int tcp_client_setup(char *host_ip)
     addr_family = AF_INET;
     ip_protocol = IPPROTO_IP;
 
-    int client_sock = socket(
-        addr_family,
-        SOCK_STREAM,
-        ip_protocol
-    );
+    int client_sock = socket(addr_family, SOCK_STREAM, ip_protocol);
 
     if (client_sock < 0) {
         Serial.printf("Unable to create socket: errno %d\n", errno);
@@ -243,7 +238,15 @@ int tcp_client_setup(char *host_ip)
         return -1;
     }
 
-    Serial.println("Successfully connected");
+    // ==== CHUYỂN SANG NON-BLOCKING ====
+    int flags = fcntl(client_sock, F_GETFL, 0);
+    if (flags < 0 || fcntl(client_sock, F_SETFL, flags | O_NONBLOCK) < 0) {
+        Serial.printf("fcntl O_NONBLOCK failed: errno %d\n", errno);
+        close(client_sock);
+        return -1;
+    }
+
+    Serial.println("Successfully connected (non-blocking)");
 
     return client_sock;
 }
@@ -254,7 +257,12 @@ void tcp_send(int sock, char *payload)
     int err = send(sock, payload, strlen(payload), 0);
 
     if (err < 0) {
-        Serial.printf("Error occurred during sending: errno %d\n", errno);
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            // Buffer TCP đầy, chưa gửi được — bỏ qua lần này
+            Serial.println("TCP send: would block, skipped");
+        } else {
+            Serial.printf("Error occurred during sending: errno %d\n", errno);
+        }
     }
 }
 
@@ -263,27 +271,25 @@ void tcp_recv(int sock)
 {
     char rx_buffer[256];
 
-    int len = recv(
-        sock,
-        rx_buffer,
-        sizeof(rx_buffer) - 1,
-        0
-    );
+    int len = recv(sock, rx_buffer, sizeof(rx_buffer) - 1, 0);
 
-    if (len < 0) {
-        Serial.printf("recv failed: errno %d\n", errno);
+    if (len > 0) {
+        rx_buffer[len] = '\0';
+        Serial.printf("Received %d bytes:\n", len);
+        Serial.println(rx_buffer);
     }
     else if (len == 0) {
         Serial.println("Server disconnected");
     }
     else {
-        rx_buffer[len] = '\0';
-
-        Serial.printf("Received %d bytes:\n", len);
-        Serial.println(rx_buffer);
+        // len < 0
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            // Không có dữ liệu — im lặng, không in lỗi
+        } else {
+            Serial.printf("recv failed: errno %d\n", errno);
+        }
     }
 }
-
 
 void tcp_close(int sock)
 {

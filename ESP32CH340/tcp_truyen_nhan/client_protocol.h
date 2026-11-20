@@ -1,6 +1,6 @@
 
-#ifndef GABENEWELLCLIENT_H
-#define GABENEWELLCLIENT_H
+#ifndef CLIENT_PROTOCOL_H
+#define CLIENT_PROTOCOL_H
 
 // Arduino phải được include trước các thư viện socket
 #include <Arduino.h>
@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <netdb.h>
 #include <arpa/inet.h>
+#include <fcntl.h>
 
 #include "esp_netif.h"
 
