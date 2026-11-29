@@ -1,1 +1,0 @@
-LICHEERV and STM32 and LCD

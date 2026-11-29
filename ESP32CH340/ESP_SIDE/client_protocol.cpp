@@ -267,11 +267,10 @@ void tcp_send(int sock, char *payload)
 }
 
 
-void tcp_recv(int sock)
+void tcp_recv(int sock, char rx_buffer[TCP_RX_BUFFER_SIZE])
 {
-    char rx_buffer[256];
 
-    int len = recv(sock, rx_buffer, sizeof(rx_buffer) - 1, 0);
+    int len = recv(sock, rx_buffer, TCP_RX_BUFFER_SIZE - 1, 0);
 
     if (len > 0) {
         rx_buffer[len] = '\0';

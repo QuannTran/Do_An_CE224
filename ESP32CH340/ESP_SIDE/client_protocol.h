@@ -22,6 +22,7 @@
 #define BROADCAST_ADDR "255.255.255.255"
 #define TCP_PORT 5007
 #define UDP_PORT 5000
+#define TCP_RX_BUFFER_SIZE 256
 
 typedef struct {
     int sock;
@@ -42,7 +43,7 @@ int find_server(char *server_ip);
 int tcp_client_setup(char *host_ip);
 
 void tcp_send(int sock, char *payload);
-void tcp_recv(int sock);
+void tcp_recv(int sock, char rx_buffer[TCP_RX_BUFFER_SIZE]);
 void tcp_close(int sock);
 
 #endif
