@@ -83,7 +83,7 @@ void send_udp(void *pvParameters)
 }
 
 
-int find_server(char *server_ip)
+int find_server(char *server_ip, unsigned long timeout_ms)
 {
     char msg[] = "HELLO_RX";
 
@@ -180,7 +180,7 @@ int find_server(char *server_ip)
     BaseType_t result = xQueueReceive(
         ipQueue,
         server_ip,
-        pdMS_TO_TICKS(15000)
+        pdMS_TO_TICKS(timeout_ms)
     );
 
     vTaskDelete(sendHandle);
@@ -252,7 +252,7 @@ int tcp_client_setup(char *host_ip)
 }
 
 
-void tcp_send(int sock, char *payload)
+bool tcp_send(int sock, const char *payload)
 {
     int err = send(sock, payload, strlen(payload), 0);
 
@@ -260,32 +260,39 @@ void tcp_send(int sock, char *payload)
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             // Buffer TCP đầy, chưa gửi được — bỏ qua lần này
             Serial.println("TCP send: would block, skipped");
+            return true;
         } else {
             Serial.printf("Error occurred during sending: errno %d\n", errno);
+            return false;
         }
     }
+
+    return err > 0;
 }
 
 
-void tcp_recv(int sock, char rx_buffer[TCP_RX_BUFFER_SIZE])
+bool tcp_recv(int sock, char rx_buffer[TCP_RX_BUFFER_SIZE])
 {
-
     int len = recv(sock, rx_buffer, TCP_RX_BUFFER_SIZE - 1, 0);
 
     if (len > 0) {
         rx_buffer[len] = '\0';
         Serial.printf("Received %d bytes:\n", len);
         Serial.println(rx_buffer);
+        return true;
     }
     else if (len == 0) {
         Serial.println("Server disconnected");
+        return false;
     }
     else {
         // len < 0
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             // Không có dữ liệu — im lặng, không in lỗi
+            return true;
         } else {
             Serial.printf("recv failed: errno %d\n", errno);
+            return false;
         }
     }
 }

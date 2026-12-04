@@ -38,12 +38,12 @@ typedef struct {
 void recv_udp(void *pvParameters);
 void send_udp(void *pvParameters);
 
-int find_server(char *server_ip);
+int find_server(char *server_ip, unsigned long timeout_ms);
 
 int tcp_client_setup(char *host_ip);
 
-void tcp_send(int sock, char *payload);
-void tcp_recv(int sock, char rx_buffer[TCP_RX_BUFFER_SIZE]);
+bool tcp_send(int sock, const char *payload);
+bool tcp_recv(int sock, char rx_buffer[TCP_RX_BUFFER_SIZE]);
 void tcp_close(int sock);
 
 #endif
