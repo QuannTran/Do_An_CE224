@@ -1,0 +1,18 @@
+# Hybrid Arduino-as-ESP-IDF-component entry point (giữ nguyên setup()/loop())
+CONFIG_AUTOSTART_ARDUINO=y
+CONFIG_FREERTOS_HZ=1000
+
+# Bật Power Management & Dynamic Frequency Scaling (DFS)
+CONFIG_PM_ENABLE=y
+CONFIG_PM_DFS_INIT_AUTO=y
+
+# Bật FreeRTOS Tickless Idle (cốt lõi cho Auto Light Sleep)
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
+
+# Tối ưu Wi-Fi Power Save ở chế độ STA
+CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE=y
+CONFIG_ESP_WIFI_SLP_IRAM_OPT=y
+
+# Bật thống kê PM lock & tỷ lệ ngủ (hỗ trợ debug bằng esp_pm_dump_locks)
+CONFIG_PM_PROFILING=y
