@@ -1,11 +1,11 @@
 #include <WiFi.h>
 #include <ArduinoJson.h>
-#include <cstring>
+#include <cstring>   
 
 #include "client_protocol.h"
 #include "dht22_sensor.h"
 #include "lm393_soil_sensor.h"
-#include "secrets.h"
+#include "wifi_provisioning.h"
 
 #define DEVICE_NAME "E25"
 
@@ -22,9 +22,13 @@
 */
 
 /*
-    TODO:   -THÊM CHỨC NĂNG WIFI PROVISIONING THÔNG QUA SOFT AP
+            -WIFI PROVISIONING QUA SOFT AP, LƯU WIFI VÀO FLASH (wifi_provisioning.cpp)
 
-            -THÊM TÍNH NĂNG AUTO LIGHT SLEEP, 
+            -TỰ KẾT NỐI LẠI KHI RỚT WIFI HOẶC SERVER SẬP
+*/
+
+/*
+    TODO:   -THÊM TÍNH NĂNG AUTO LIGHT SLEEP, 
             CẦN CHUYỂN TỪ FRAMEWORK ARDUINO SANG PLATFORM IO 
             (GPT NÓI MUỐN NGỦ PHẢI CÓ PLATFORM IO ĐỂ MỞ MENU CONFIG)
 */
@@ -37,12 +41,16 @@ const unsigned long sendInterval = 1000;
 const unsigned long reconnectInterval = 5000;
 const unsigned long serverDiscoveryTimeout = 2000;
 
+// Server trả lời mỗi gói gửi lên; im lặng quá lâu = server chết/treo/mất mạng -> nối lại
+const unsigned long serverReplyTimeout = 10000;
+
 char serverIP[INET_ADDRSTRLEN] = "";
 char send_buffer[256];
 char recv_buffer[TCP_RX_BUFFER_SIZE];
 int sock = -1;
 unsigned long lastSendTime = 0;
 unsigned long lastReconnectAttempt = 0;
+unsigned long lastServerReply = 0;  
 bool pumpOn = false;
 
 LM393SoilSensor SoilSens(SOIL_ANALOG_PIN);
@@ -123,17 +131,16 @@ void closeTcpConnection(const char *reason)
 
 void maintainConnection()
 {
-    if (WiFi.status() != WL_CONNECTED) {
+    // Việc nối lại WiFi do wifi_prov_loop() lo, ở đây chỉ cần đóng TCP và chờ
+    if (!wifi_prov_connected()) {
         closeTcpConnection("Wi-Fi disconnected");
-
-        if (millis() - lastReconnectAttempt >= reconnectInterval) {
-            lastReconnectAttempt = millis();
-            Serial.println("Wi-Fi disconnected; attempting reconnect...");
-            if (!WiFi.reconnect()) {
-                Serial.println("Wi-Fi reconnect request failed");
-            }
-        }
         return;
+    }
+
+    // Server tắt hẳn thì recv() báo lỗi ngay, nhưng nếu máy server mất điện/mất mạng
+    // thì TCP không hề biết -> phải tự canh: lâu quá không thấy server trả lời thì đóng
+    if (sock != -1 && millis() - lastServerReply >= serverReplyTimeout) {
+        closeTcpConnection("server not responding");
     }
 
     if (sock != -1 || millis() - lastReconnectAttempt < reconnectInterval) {
@@ -151,39 +158,29 @@ void maintainConnection()
     sock = tcp_client_setup(serverIP);
     if (sock == -1) {
         Serial.println("TCP reconnect failed; will retry");
+        return;
     }
+    lastServerReply = millis();
 }
 
 void setup()
 {
-    Serial.begin(9600);
+    Serial.begin(115200);   // khớp monitor_speed trong platformio.ini
 
     pinMode(PUMP_PIN, OUTPUT);
     digitalWrite(PUMP_PIN, LOW);
     SoilSens.begin();
     DHT22.begin();
 
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-    WiFi.setAutoReconnect(true);
-    while (WiFi.status() != WL_CONNECTED) {
-        delay(500);
-        Serial.print(".");
-    }
-    Serial.println("\nWiFi connected!");
-
-    while (find_server(serverIP, 15000) == -1) {
-        Serial.println("Retrying server discovery...");
-        delay(1000);
-    }
-
-    sock = tcp_client_setup(serverIP);
-    if (sock == -1) {
-        Serial.println("TCP connection failed!");
-    }
+    // Không chờ WiFi/server ở đây nữa: chưa có mạng thì bơm vẫn chạy AUTO,
+    // còn WiFi và server sẽ được nối dần trong loop()
+    wifi_prov_begin(DEVICE_NAME);
+    lastReconnectAttempt = millis() - reconnectInterval;
 }
 
 void loop()
 {
+    wifi_prov_loop();
     maintainConnection();
 
     if (millis() - lastSendTime < sendInterval) {
@@ -211,7 +208,7 @@ void loop()
     }
     digitalWrite(PUMP_PIN, pumpOn ? HIGH : LOW);
 
-    if (sock == -1 || WiFi.status() != WL_CONNECTED) {
+    if (sock == -1 || !wifi_prov_connected()) {
         return;
     }
 
@@ -233,6 +230,7 @@ void loop()
         return;
     }
     if (recv_buffer[0] != '\0') {
+        lastServerReply = millis();
         parse_json(recv_buffer, ACT);
     }
 }
