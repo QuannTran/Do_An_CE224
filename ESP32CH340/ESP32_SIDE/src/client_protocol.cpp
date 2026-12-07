@@ -273,12 +273,11 @@ bool tcp_send(int sock, const char *payload)
 
 bool tcp_recv(int sock, char rx_buffer[TCP_RX_BUFFER_SIZE])
 {
+    rx_buffer[0] = '\0';
     int len = recv(sock, rx_buffer, TCP_RX_BUFFER_SIZE - 1, 0);
 
     if (len > 0) {
         rx_buffer[len] = '\0';
-        Serial.printf("Received %d bytes:\n", len);
-        Serial.println(rx_buffer);
         return true;
     }
     else if (len == 0) {

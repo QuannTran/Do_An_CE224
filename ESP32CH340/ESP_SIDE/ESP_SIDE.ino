@@ -231,7 +231,7 @@ void loop()
     if (!tcp_recv(sock, recv_buffer)) {
         closeTcpConnection("receive failed");
         return;
-    }
+    } 
     if (recv_buffer[0] != '\0') {
         parse_json(recv_buffer, ACT);
     }

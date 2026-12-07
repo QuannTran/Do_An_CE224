@@ -238,7 +238,10 @@ static void startPortal()
     String apName = deviceName + "-Setup";
 
     WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP(apName.c_str(), strlen(PROV_AP_PASS) >= 8 ? PROV_AP_PASS : nullptr);
+    if (!WiFi.softAP(apName.c_str(), strlen(PROV_AP_PASS) >= 8 ? PROV_AP_PASS : nullptr)) {
+        Serial.printf("[WiFi] Loi: khong mo duoc SoftAP \"%s\"\n", apName.c_str());
+        return;
+    }
     delay(100);
 
     dns.setErrorReplyCode(DNSReplyCode::NoError);

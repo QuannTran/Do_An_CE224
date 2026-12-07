@@ -47,6 +47,8 @@ const unsigned long serverReplyTimeout = 10000;
 char serverIP[INET_ADDRSTRLEN] = "";
 char send_buffer[256];
 char recv_buffer[TCP_RX_BUFFER_SIZE];
+char controlJsonBuffer[TCP_RX_BUFFER_SIZE];
+size_t controlJsonLength = 0;
 int sock = -1;
 unsigned long lastSendTime = 0;
 unsigned long lastReconnectAttempt = 0;
@@ -127,6 +129,46 @@ void closeTcpConnection(const char *reason)
         tcp_close(sock);
         sock = -1;
     }
+    controlJsonLength = 0;
+    controlJsonBuffer[0] = '\0';
+}
+
+void receiveControlJson()
+{
+    if (sock == -1 || !wifi_prov_connected()) {
+        return;
+    }
+
+    if (!tcp_recv(sock, recv_buffer)) {
+        closeTcpConnection("receive failed");
+        return;
+    }
+
+    for (size_t i = 0; recv_buffer[i] != '\0'; ++i) {
+        const char ch = recv_buffer[i];
+        if (ch == '\n') {
+            if (controlJsonLength > 0 &&
+                controlJsonBuffer[controlJsonLength - 1] == '\r') {
+                --controlJsonLength;
+            }
+            controlJsonBuffer[controlJsonLength] = '\0';
+            if (controlJsonLength > 0) {
+                Serial.printf("Received JSON (%u bytes): %s\n",
+                              (unsigned)controlJsonLength, controlJsonBuffer);
+                lastServerReply = millis();
+                parse_json(controlJsonBuffer, ACT);
+            }
+            controlJsonLength = 0;
+            continue;
+        }
+
+        if (controlJsonLength >= sizeof(controlJsonBuffer) - 1) {
+            Serial.println("Control JSON exceeds receive buffer");
+            closeTcpConnection("oversized control response");
+            return;
+        }
+        controlJsonBuffer[controlJsonLength++] = ch;
+    }
 }
 
 void maintainConnection()
@@ -182,6 +224,7 @@ void loop()
 {
     wifi_prov_loop();
     maintainConnection();
+    receiveControlJson();
 
     if (millis() - lastSendTime < sendInterval) {
         return;
@@ -221,16 +264,5 @@ void loop()
     Serial.printf("Sending JSON (%u bytes): %s\n", (unsigned)len, send_buffer);
     if (!tcp_send(sock, send_buffer)) {
         closeTcpConnection("send failed");
-        return;
-    }
-
-    recv_buffer[0] = '\0';
-    if (!tcp_recv(sock, recv_buffer)) {
-        closeTcpConnection("receive failed");
-        return;
-    }
-    if (recv_buffer[0] != '\0') {
-        lastServerReply = millis();
-        parse_json(recv_buffer, ACT);
     }
 }

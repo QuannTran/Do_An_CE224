@@ -28,7 +28,7 @@
 #define PROV_RESET_HOLD_MS 3000UL
 
 // Mất WiFi liên tục bao lâu thì mở trang cấu hình
-#define PROV_PORTAL_AFTER_MS 60000UL
+#define PROV_PORTAL_AFTER_MS 10000UL
 
 // Thời gian chờ mỗi lần thử kết nối, và khoảng nghỉ giữa các lần thử
 #define WIFI_CONNECT_TIMEOUT_MS 10000UL
