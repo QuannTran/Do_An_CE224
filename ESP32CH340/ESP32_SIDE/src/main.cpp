@@ -176,6 +176,7 @@ void maintainConnection()
     // Việc nối lại WiFi do wifi_prov_loop() lo, ở đây chỉ cần đóng TCP và chờ
     if (!wifi_prov_connected()) {
         closeTcpConnection("Wi-Fi disconnected");
+        ACT.mode = AUTO;
         return;
     }
 
@@ -183,6 +184,7 @@ void maintainConnection()
     // thì TCP không hề biết -> phải tự canh: lâu quá không thấy server trả lời thì đóng
     if (sock != -1 && millis() - lastServerReply >= serverReplyTimeout) {
         closeTcpConnection("server not responding");
+        ACT.mode = AUTO;
     }
 
     if (sock != -1 || millis() - lastReconnectAttempt < reconnectInterval) {
@@ -218,6 +220,7 @@ void setup()
     // còn WiFi và server sẽ được nối dần trong loop()
     wifi_prov_begin(DEVICE_NAME);
     lastReconnectAttempt = millis() - reconnectInterval;
+    WiFi.setSleep(true);
 }
 
 void loop()

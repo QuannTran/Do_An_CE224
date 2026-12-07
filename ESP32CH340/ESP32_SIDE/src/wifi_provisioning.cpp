@@ -96,7 +96,7 @@ static String htmlEscape(const String &in)
     String out;
     out.reserve(in.length());
     for (size_t i = 0; i < in.length(); i++) {
-        char c = in[i];
+        char c = in[i]; 
         switch (c) {
             case '&':  out += "&amp;";  break;
             case '<':  out += "&lt;";   break;
