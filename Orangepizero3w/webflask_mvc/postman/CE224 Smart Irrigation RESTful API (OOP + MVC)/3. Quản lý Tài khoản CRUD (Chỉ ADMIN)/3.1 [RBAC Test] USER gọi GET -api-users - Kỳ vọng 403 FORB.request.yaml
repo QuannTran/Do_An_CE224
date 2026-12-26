@@ -1,0 +1,7 @@
+$kind: http-request
+name: 3.1 [RBAC Test] USER gọi GET /api/users -> Kỳ vọng 403 FORBIDDEN
+url: "{{base_url}}/api/users"
+method: GET
+headers:
+  Authorization: Bearer {{user_token}}
+order: 1000

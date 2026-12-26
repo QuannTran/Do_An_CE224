@@ -1,308 +1,448 @@
 #!/usr/bin/env python3
 """
-Database_manager.py — Tiến trình Python SQLite WAL + Dual-Plane Split-SHM Writer + Unix Socket
-cho hệ thống tự động tưới cây CE224 trên Orange Pi Zero 3W.
+================================================================================
+FILE:        Database_manager.py
+SERVICE:     ce224-db.service (systemd, chạy dưới User=ce224 không đặc quyền)
+VAI TRÒ:     Dịch vụ Lưu trữ Lịch sử SQLite WAL & Truy vấn Biểu đồ nguyên tử
+             cho hệ thống Tưới Cây Thông Minh CE224 v2 trên Orange Pi Zero 3W.
 
-Kiến trúc Dual-Plane Split-SHM (/dev/shm/ce224_shm, 664 bytes):
-  - Plane 1 (Offset 0..79, 80B — SHM_SENSOR_STRUCT):
-      Dữ liệu cảm biến real-time, face_state, motor_state, auto_mode, timestamp.
-      Tiến trình C server_tcp.c ghi trực tiếp Plane 1 (< 0.1ms lên LCD) hoặc
-      Database_manager cập nhật khi có lệnh từ HMI/Flask/DB_RESYNC.
-  - Plane 2 (Offset 80..663, 584B — SHM_CHART_STRUCT):
-      Mảng 120 điểm biểu đồ + ticks trục X/Y. Chỉ duy nhất Database_manager
-      truy vấn SQLite và ghi vào Plane 2 (flush_chart) — không bao giờ ghi đè Plane 1.
+SƠ ĐỒ LUỒNG DỮ LIỆU (HISTORY & CHART PLANE):
+  [ESP32] ─TCP─► [ce224_tcp_server (C11)]
+                       │  (1) Ghi sensor_live / pump_event qua JSON line
+                       ▼
+           [/run/ce224/db.sock (AF_UNIX SOCK_STREAM, mode 0660, SO_PEERCRED)]
+                       │                      ▲
+                       ▼                      │ (3) Yêu cầu CHART_REQ từ HMI
+             [Database_manager.py] ───────────┘
+               │              │
+   (2) Lưu lịch sử (WAL)      │ (4) Đóng gói 120 điểm (600B + CRC32)
+       (throttle 5 phút       │     ghi .tmp -> atomic os.replace()
+        + guard >= 2026)      ▼
+               │      [/run/ce224/chart.bin (RAM tmpfs)]
+               ▼              │ (5) Đánh thức HMI qua DGRAM (/run/ce224/hmi.sock)
+  [/var/lib/ce224/sensor_data.db]    ──► [ce224_hmi (LVGL v9)]
+               ▲
+               └── (Đọc song song không khóa WAL) ── [web_flask/db_repo.py]
+
+5 NGUYÊN TẮC KIẾN TRÚC CHUẨN CÔNG NGHIỆP (EMBEDDED LINUX PRODUCTION):
+  1. ZERO-SHM-WRITE: KHÔNG ghi vào /dev/shm/ce224_shm (loại bỏ hoàn toàn
+     Multi-Writer Seqlock race và lỗi ARM64 memory ordering từ Python). Vùng
+     nhớ SHM chỉ do duy nhất ce224_tcp_server (C11 <stdatomic.h>) ghi.
+  2. ZERO-2S-FLASH-WEAR: KHÔNG ghi trạng thái 2 giây (system_state) xuống đĩa
+     Flash/SD (loại bỏ 43,200 lượt ghi WAL/ngày gây chết thẻ nhớ). Trạng thái
+     tức thời nằm trên RAM tmpfs (/run/ce224/live_state.json).
+     File SQLite (/var/lib/ce224/sensor_data.db) CHỈ ghi:
+       - sensor_readings: tối đa 1 lần / 5 phút (--db-interval 300), kèm bộ
+         lọc kiểm tra đồng hồ hợp lệ (year >= 2026) chống rác mốc 1970 khi
+         mất NTP/RTC sau reboot.
+       - watering_log   : chỉ khi máy bơm thực sự chuyển trạng thái ON <-> OFF.
+  3. OFF-SAFETY-PATH: KHÔNG nằm trên đường tắt bơm khẩn cấp (đã bỏ hoàn toàn
+     command_queue và TCP 127.0.0.1:9001). HMI & Web Flask điều khiển trực tiếp
+     ce224_tcp_server qua /run/ce224/ctrl.sock (< 10 ms ACK).
+  4. ATOMIC & AUTHENTICATED IPC: Giao tiếp tin cậy qua Unix Domain SOCK_STREAM
+     (/run/ce224/db.sock, mode 0660, xác thực SO_PEERCRED của kernel) và xuất
+     khối biểu đồ 120 điểm (600 B + IEEE 802.3 CRC32) bằng atomic rename trên
+     RAM tmpfs (/run/ce224/chart.bin.tmp -> /run/ce224/chart.bin).
+  5. SELF-HEALING LIFECYCLE: Tự động bảo trì DB mỗi 24 giờ (giữ 90 ngày +
+     auto_vacuum=INCREMENTAL + wal_checkpoint(TRUNCATE)) chống đầy phân vùng
+     Flash (ENOSPC) khi vận hành dài ngày 24/7.
+
+QUAN HỆ VỚI CÁC FILE KHÁC TRONG DỰ ÁN:
+  - tcp/server_tcp.c        : Client chính gửi JSON sensor_live & pump_event.
+  - hmi_lvgl/inc/ce224_ipc.h: Định nghĩa struct C ce224_chart_blob_t (600 B)
+                              khớp nhị phân 100% với CHART_PREFIX/TRAILER_STRUCT.
+  - hmi_lvgl/src/ipc_client.c & ui/ui_screens.c:
+                              Gửi CHART_REQ tới db.sock, nhận wakeup từ hmi.sock
+                              và đọc chart.bin để vẽ đồ thị lv_chart.
+  - web_flask/db_repo.py    : Mở song song sensor_data.db ở chế độ đọc WAL.
+  - systemd/ce224-db.service: Unit systemd cấp NOTIFY_SOCKET & WatchdogSec.
+  - test_ce224_hmi.py       : Bộ Unit Test & E2E kiểm chứng toàn bộ hợp đồng ABI.
+================================================================================
 """
 
-import argparse
-import datetime
-import json
-import math
-import mmap
-import os
-import signal
-import socket
-import sqlite3
-import struct
-import sys
-import time
-from typing import Optional, Tuple
+# ==============================================================================
+# KHAI BÁO CÁC THƯ VIỆN CHUẨN PYTHON (ZERO THIRD-PARTY DEPENDENCIES)
+# Không phụ thuộc gói pip bên ngoài để đảm bảo khởi động nhanh, ổn định trên
+# hệ nhúng tối giản và giảm bề mặt tấn công chuỗi cung ứng.
+# ==============================================================================
+import argparse       # Phân tích tham số dòng lệnh (--db, --db-interval, --retention-days...)
+import datetime       # Xử lý mốc thời gian ISO-8601, kiểm tra năm >= 2026, tính cutoff 90 ngày
+import json           # Giải mã lệnh JSON đến từ tcp/hmi và mã hóa phản hồi JSON trả về
+import math           # Dùng sin/cos sinh dữ liệu mẫu tuần hoàn 24 điểm khi chạy --seed
+import os             # Thao tác file mức hệ điều hành (os.open, os.replace, chmod, umask, unlink)
+import selectors      # Ghép kênh I/O bất đồng bộ (epoll trên Linux) phục vụ nhiều client đơn luồng
+import signal         # Bắt tín hiệu SIGINT / SIGTERM để đóng socket & SQLite sạch sẽ
+import socket         # Unix Domain Socket (SOCK_STREAM cho RPC, SOCK_DGRAM cho wakeup & systemd)
+import sqlite3        # Engine CSDL nhúng SQLite hỗ trợ chế độ WAL concurrency
+import struct         # Đóng gói/giải gói nhị phân chuẩn C Little-Endian cho chart.bin & SO_PEERCRED
+import sys            # Trả mã thoát tiến trình qua sys.exit()
+import time           # Đồng hồ đơn điệu time.monotonic() chống lỗi bước nhảy giờ NTP
+import zlib           # Tính mã kiểm tra toàn vẹn IEEE 802.3 CRC32 khớp hàm C ce224_crc32()
+from typing import Optional, Tuple  # Chú thích kiểu tĩnh (Type Hints) rõ ràng cho API
 
-SHM_PATH = "/dev/shm/ce224_shm"
-DB_SOCK_PATH = "/run/ce224_db.sock"
-HMI_SOCK_PATH = "/run/ce224_hmi.sock"
-DEFAULT_DB_PATH = "/home/orangepi/ce224_hmi/db/sensor_data.db"
-DEFAULT_DB_INTERVAL_SEC = 300.0  # 5 phút ghi SQLite 1 lần cho luồng SENSOR_LIVE
-DEFAULT_TCP_CTRL_HOST = os.environ.get("CE224_TCP_CTRL_HOST", "127.0.0.1")
-DEFAULT_TCP_CTRL_PORT = int(os.environ.get("CE224_TCP_CTRL_PORT", "9001"))
+# ==============================================================================
+# ĐƯỜNG DẪN TÀI NGUYÊN RUNTIME (TMPFS RAM) VÀ LƯU TRỮ BỀN VỮNG (FLASH)
+# Các đường dẫn dưới /run/ce224 nằm hoàn toàn trên RAM tmpfs (không mòn Flash).
+# ==============================================================================
+RUNTIME_DIR = "/run/ce224"                        # Thư mục runtime chung cho socket và file tạm RAM
+DB_SOCK_PATH = "/run/ce224/db.sock"               # Unix SOCK_STREAM lắng nghe yêu cầu từ TCP server & HMI
+HMI_SOCK_PATH = "/run/ce224/hmi.sock"             # Unix SOCK_DGRAM của ce224_hmi để bắn tín hiệu đánh thức
+CHART_BIN_PATH = "/run/ce224/chart.bin"           # File nhị phân biểu đồ 600B được cập nhật bằng atomic rename
+DEFAULT_DB_PATH = "/var/lib/ce224/sensor_data.db" # File CSDL SQLite WAL lưu trữ dài hạn trên thẻ nhớ/eMMC
 
-SHM_MAGIC = 0x43453234  # "CE24"
-SHM_VERSION = 1
-MAX_CHART_POINTS = 120
-CHART_X_TICKS = 6
-CHART_TICK_LEN = 8
+# ==============================================================================
+# THAM SỐ ĐIỀU TIẾT GHI FLASH, VÒNG ĐỜI DỮ LIỆU VÀ BẢO VỆ ĐỒNG HỒ
+# ==============================================================================
+DEFAULT_DB_INTERVAL_SEC = 300.0   # 5 phút ghi sensor_readings 1 lần -> chỉ ~288 lượt/ngày (bảo vệ Flash)
+DEFAULT_RETENTION_DAYS = 90       # Lưu lịch sử tối đa 90 ngày, dữ liệu cũ hơn bị xóa khi bảo trì ngày
+MAINTENANCE_PERIOD_SEC = 86400.0  # Chu kỳ tự động dọn dữ liệu cũ & nén WAL mỗi 24 giờ (86,400 giây)
+MIN_VALID_CLOCK_YEAR = 2026       # Chặn ghi SQLite nếu năm hệ thống < 2026 (lỗi mất pin RTC / chưa có NTP)
 
-# Khớp nhị phân 100% với struct ce224_shm_t trong inc/ce224_ipc.h (664 bytes = 80B + 584B)
-SHM_SENSOR_OFFSET = 0
-SHM_SENSOR_STRUCT = struct.Struct("<4I 3f 3I Q 32s")           # 80 bytes (offset 0..79)
-SHM_CHART_OFFSET = SHM_SENSOR_STRUCT.size                      # 80
-SHM_CHART_STRUCT = struct.Struct("<4I 2f 32s 120f 48s")        # 584 bytes (offset 80..663)
-SHM_TOTAL_SIZE = SHM_SENSOR_STRUCT.size + SHM_CHART_STRUCT.size  # 664 bytes
+# ==============================================================================
+# HẰNG SỐ GIAO THỨC NHỊ PHÂN BIỂU ĐỒ (KHỚP 100% hmi_lvgl/inc/ce224_ipc.h)
+# ==============================================================================
+CHART_MAGIC = 0x43485254          # Mã nhận diện 4 byte ASCII "CHRT" chống đọc nhầm file hỏng
+CHART_VERSION = 2                 # Phiên bản cấu trúc ABI v2 (có trường CRC32 ở cuối)
+MAX_CHART_POINTS = 120            # Số điểm lấy mẫu tối đa trả về cho widget lv_chart trên LCD 320x240
+CHART_X_TICKS = 6                 # Số nhãn mốc thời gian chia đều dọc trục X biểu đồ
+CHART_TICK_LEN = 8                # Độ dài cố định mỗi chuỗi nhãn trục X (7 ký tự ASCII + 1 byte NUL)
 
-FACE_SAD = 0
-FACE_NORMAL = 1
-FACE_HAPPY = 2
-FACE_HOT = 3
+# Mã loại biểu đồ (khớp enum ce224_chart_type_t bên C)
+CHART_TEMP = 0                    # 0 = Biểu đồ Nhiệt độ (°C) -> cột 'temperature'
+CHART_AIR_HUM = 1                 # 1 = Biểu đồ Độ ẩm Không khí (%) -> cột 'air_humidity'
+CHART_SOIL_HUM = 2                # 2 = Biểu đồ Độ ẩm Đất (%) -> cột 'soil_humidity'
 
-CHART_TEMP = 0
-CHART_AIR_HUM = 1
-CHART_SOIL_HUM = 2
+# Mã trạng thái kết quả biểu đồ (khớp enum ce224_chart_status_t bên C)
+CHART_STATUS_IDLE = 0             # 0 = Rảnh, chưa có yêu cầu nào
+CHART_STATUS_LOADING = 1          # 1 = Đang truy vấn SQLite
+CHART_STATUS_READY = 2            # 2 = Dữ liệu sẵn sàng, HMI được phép đọc vẽ lên màn hình
+CHART_STATUS_ERROR = 3            # 3 = Không có bản ghi trong khoảng chọn hoặc lỗi truy vấn
 
-CHART_STATUS_IDLE = 0
-CHART_STATUS_LOADING = 1
-CHART_STATUS_READY = 2
-CHART_STATUS_ERROR = 3
+# ==============================================================================
+# ĐỊNH NGHĨA BỐ CỤC NHỊ PHÂN ABI 600 BYTES (KHỚP ce224_chart_blob_t BÊN C)
+# ------------------------------------------------------------------------------
+# Bản đồ offset Little-Endian ("<", không chèn padding ngầm):
+#   Offset   0..23  (24 B): 6I  = magic, version, chart_seq, chart_type, chart_status, chart_count
+#   Offset  24..31  ( 8 B): 2f  = chart_min (float32), chart_max (float32)
+#   Offset  32..63  (32 B): 32s = chart_date (UTF-8 tối đa 31 byte + NUL)
+#   Offset  64..543 (480B): 120f= chart_values[120] (mảng 120 số thực float32)
+#   Offset 544..591 (48 B): 48s = chart_x_ticks[6][8] (6 nhãn x 8 byte đệm NUL)
+#   Offset 592..599 ( 8 B): 2I  = crc32 (IEEE 802.3 của byte 0..591), reserved (0)
+#   Tổng cộng: 592 + 8 = ĐÚNG 600 BYTES.
+# ==============================================================================
+CHART_PREFIX_STRUCT = struct.Struct("<6I 2f 32s 120f 48s")  # Phần dữ liệu chính cần tính CRC32 (592 bytes)
+CHART_TRAILER_STRUCT = struct.Struct("<2I")                 # Phần đuôi chứa checksum (crc32, reserved = 8 bytes)
+CHART_TOTAL_SIZE = CHART_PREFIX_STRUCT.size + CHART_TRAILER_STRUCT.size  # Tổng kích thước ABI bắt buộc = 600 bytes
+# Kiểm chứng cứng ngay lúc nạp module để phát hiện tức thì nếu định dạng struct bị sai lệch
+assert CHART_TOTAL_SIZE == 600, f"Chart blob ABI mismatch: {CHART_TOTAL_SIZE}"
 
+# Cờ toàn cục điều khiển vòng lặp chính của daemon; bị đặt thành False khi nhận SIGINT/SIGTERM
 g_running = True
 
 
+# ==============================================================================
+# HÀM THÔNG BÁO TRẠNG THÁI CHO SYSTEMD (SD_NOTIFY PROTOCOL)
+# ==============================================================================
 def sd_notify(msg: str) -> None:
-    """Gửi thông báo READY=1 / WATCHDOG=1 tới systemd nếu chạy dưới dạng service."""
+    """
+    Gửi thông điệp trạng thái dịch vụ (READY=1, WATCHDOG=1, STOPPING=1) tới systemd
+    qua Unix Datagram Socket được truyền trong biến môi trường NOTIFY_SOCKET.
+
+    Hoạt động an toàn (no-op) khi chạy thủ công trên terminal hoặc Windows (không có
+    biến NOTIFY_SOCKET), không bao giờ ném ngoại lệ làm gián đoạn daemon.
+    """
+    # Lấy đường dẫn socket thông báo do systemd cấp phát cho tiến trình Type=notify
     sock_path = os.environ.get("NOTIFY_SOCKET")
     if not sock_path:
+        # Không chạy dưới systemd -> bỏ qua âm thầm
         return
     if sock_path.startswith("@"):
+        # Quy ước Linux Abstract Namespace Socket: thay tiền tố '@' thành byte NUL '\0'
         sock_path = "\0" + sock_path[1:]
     try:
+        # Mở socket DGRAM tạm thời, gửi chuỗi ASCII thông báo rồi tự động đóng
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
             s.sendto(msg.encode("ascii"), sock_path)
     except OSError:
+        # Không để lỗi nhỏ của kênh notify đánh sập tiến trình lưu trữ chính
         pass
 
 
+# ==============================================================================
+# HÀM TÍNH TRẠNG THÁI BIỂU CẢM KHUÔN MẶT CÂY TRỒNG (KHỚP ce224_face_state_t)
+# ==============================================================================
 def compute_face_state(temp: float, soil: float) -> int:
-    """Logic khuôn mặt theo Architect.md §5.3."""
+    """
+    Suy diễn mã trạng thái khuôn mặt (face_state) dựa trên nhiệt độ và độ ẩm đất
+    khi client gửi bản ghi cảm biến mà không kèm sẵn face_state.
+
+    Thứ tự ưu tiên cảnh báo (giống logic trong tcp/sensor_diag.c):
+      1. Nhiệt độ > 35.0°C  -> 3 (FACE_HOT: cảnh báo quá nóng)
+      2. Độ ẩm đất < 30.0%  -> 0 (FACE_SAD: cây khát nước)
+      3. Độ ẩm đất > 60.0%  -> 2 (FACE_HAPPY: đủ nước, tươi tốt)
+      4. Còn lại (30..60%)  -> 1 (FACE_NORMAL: bình thường)
+    """
     if temp > 35.0:
-        return FACE_HOT
+        return 3  # FACE_HOT: ưu tiên cảnh báo sốc nhiệt cao nhất
     if soil < 30.0:
-        return FACE_SAD
+        return 0  # FACE_SAD: độ ẩm đất dưới ngưỡng khô 30%
     if soil > 60.0:
-        return FACE_HAPPY
-    return FACE_NORMAL
+        return 2  # FACE_HAPPY: độ ẩm đất dồi dào trên 60%
+    return 1      # FACE_NORMAL: điều kiện môi trường ổn định
 
 
+# ==============================================================================
+# HÀM CHUẨN HÓA CHUỖI GIỜ PHÚT GIÂY (HH:MM:SS) CHO TRUY VẤN BIỂU ĐỒ
+# ==============================================================================
 def _normalize_hms(raw: str) -> str:
-    """Chuẩn hóa chuỗi HH:MM:SS hoặc HH:MM về định dạng HH:MM:SS hợp lệ."""
+    """
+    Chuẩn hóa chuỗi thời gian đầu vào (vd: '8:5', '08:30:15', '99:70:00') về định
+    dạng cố định 8 ký tự 'HH:MM:SS' hợp lệ để so sánh chuỗi ISO-8601 trong SQLite.
+    """
+    # Tách theo dấu ':' và cắt khoảng trắng thừa ở hai đầu từng phần tử
     parts = [p.strip() for p in raw.strip().split(":")]
     try:
+        # Cho phép thiếu phút/giây (mặc định bằng 0 nếu người dùng chỉ gửi "08" hoặc "08:30")
         hh = int(parts[0]) if len(parts) >= 1 and parts[0] else 0
         mm = int(parts[1]) if len(parts) >= 2 and parts[1] else 0
         ss = int(parts[2]) if len(parts) >= 3 and parts[2] else 0
     except ValueError:
+        # Nếu chuỗi không phải số hợp lệ -> rơi an toàn về đầu ngày 00:00:00
         return "00:00:00"
+    # Kẹp chặt (clamp) biên vật lý: giờ [0..23], phút [0..59], giây [0..59]
     hh = max(0, min(23, hh))
     mm = max(0, min(59, mm))
     ss = max(0, min(59, ss))
+    # Trả về chuỗi đệm số 0 đứng trước (zero-padded) để sắp xếp từ điển khớp thời gian thực
     return f"{hh:02d}:{mm:02d}:{ss:02d}"
 
 
-class ShmWriter:
-    """Quản lý Split-SHM /dev/shm/ce224_shm (Plane 1: Sensor 80B | Plane 2: Chart 584B)."""
+# ==============================================================================
+# HÀM ĐÓNG GÓI KHỐI NHỊ PHÂN BIỂU ĐỒ 600 BYTES + IEEE 802.3 CRC32
+# ==============================================================================
+def pack_chart_blob(
+    chart_seq: int,
+    chart_type: int,
+    chart_status: int,
+    chart_count: int,
+    chart_min: float,
+    chart_max: float,
+    chart_date: str,
+    values: list,
+    ticks: list,
+) -> bytes:
+    """
+    Đóng gói dữ liệu biểu đồ thành đúng 600 bytes khớp nhị phân 100% với struct C
+    `ce224_chart_blob_t` trong `hmi_lvgl/inc/ce224_ipc.h`, kèm mã toàn vẹn IEEE 802.3 CRC32.
 
-    def __init__(self, path: str = SHM_PATH):
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
-        try:
-            os.fchmod(fd, 0o666)
-        except OSError:
-            pass
-        os.ftruncate(fd, SHM_TOTAL_SIZE)
-        self.fd = fd
-        self.mm = mmap.mmap(fd, SHM_TOTAL_SIZE, mmap.MAP_SHARED,
-                            mmap.PROT_READ | mmap.PROT_WRITE)
-        self.chart_seq = 0
-        self.state = {
-            "temperature": 27.5,
-            "air_humidity": 65.2,
-            "soil_humidity": 42.0,
-            "face_state": FACE_NORMAL,
-            "motor_state": 0,
-            "auto_mode": 0,
-            "sensor_epoch_ms": int(time.time() * 1000),
-            "timestamp_str": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-            "chart_type": CHART_TEMP,
-            "chart_status": CHART_STATUS_IDLE,
-            "chart_count": 0,
-            "chart_min": 0.0,
-            "chart_max": 100.0,
-            "chart_date": datetime.date.today().isoformat(),
-            "chart_values": [0.0] * MAX_CHART_POINTS,
-            "chart_ticks": ["--:--"] * CHART_X_TICKS,
-        }
-        self.flush_all()
+    Tham số:
+      - chart_seq   : Số thứ tự tăng đơn điệu (uint32) giúp HMI phát hiện biểu đồ mới.
+      - chart_type  : Loại đại lượng (0=TEMP, 1=AIR_HUM, 2=SOIL_HUM).
+      - chart_status: Trạng thái (2=READY, 3=ERROR/rỗng).
+      - chart_count : Số điểm dữ liệu thực sự hợp lệ (0..120).
+      - chart_min/max: Giá trị nhỏ nhất / lớn nhất của dãy để HMI đặt thang trục Y.
+      - chart_date  : Chuỗi UTF-8 mô tả mốc ngày/khoảng thời gian (tối đa 31 byte + NUL).
+      - values      : Danh sách tối đa 120 giá trị float đã lấy mẫu đều.
+      - ticks       : Danh sách 6 nhãn trục X (HH:MM hoặc DD/MM), mỗi nhãn 8 byte đệm NUL.
+    """
+    # Cắt tối đa 31 byte UTF-8 (chừa chắc chắn 1 byte NUL kết chuỗi cho C) và đệm '\x00' đủ 32 byte
+    date_bytes = chart_date.encode("utf-8")[:31].ljust(32, b"\x00")
+    # Ép kiểu float và cắt tối đa MAX_CHART_POINTS (120) phần tử
+    vals = [float(v) for v in values[:MAX_CHART_POINTS]]
+    if len(vals) < MAX_CHART_POINTS:
+        # Đệm thêm 0.0 cho đủ mảng cố định float chart_values[120] bên C
+        vals.extend([0.0] * (MAX_CHART_POINTS - len(vals)))
 
-    def _next_even_base(self) -> int:
-        raw_seq = struct.unpack_from("<I", self.mm, 0)[0]
-        if raw_seq == 0:
-            return 2
-        return raw_seq & ~1
+    # Chuẩn hóa danh sách nhãn trục X thành đúng CHART_X_TICKS (6) phần tử
+    ticks_padded = (list(ticks[:CHART_X_TICKS]) + [""] * CHART_X_TICKS)[:CHART_X_TICKS]
+    # Mỗi nhãn trục X được mã hóa ASCII tối đa 7 ký tự + đệm '\x00' đủ 8 byte -> tổng 6*8 = 48 bytes
+    ticks_bytes = b"".join(
+        str(t).encode("ascii", errors="ignore")[:7].ljust(CHART_TICK_LEN, b"\x00")
+        for t in ticks_padded
+    )
 
-    def read_live_sensor_state(self) -> dict:
-        """Đọc an toàn 80 byte Plane 1 từ SHM (Seqlock) để đồng bộ state với server_tcp."""
-        for _ in range(32):
-            s1 = struct.unpack_from("<I", self.mm, 0)[0]
-            if s1 & 1:
-                time.sleep(0.0005)
-                continue
-            raw = self.mm[0:SHM_SENSOR_STRUCT.size]
-            s2 = struct.unpack_from("<I", self.mm, 0)[0]
-            if s1 == s2:
-                fields = SHM_SENSOR_STRUCT.unpack(raw)
-                return {
-                    "temperature": float(fields[4]),
-                    "air_humidity": float(fields[5]),
-                    "soil_humidity": float(fields[6]),
-                    "face_state": int(fields[7]),
-                    "motor_state": int(fields[8]),
-                    "auto_mode": int(fields[9]),
-                    "sensor_epoch_ms": int(fields[10]),
-                    "timestamp_str": fields[11].split(b"\x00", 1)[0].decode("utf-8", "replace"),
-                }
-        return {}
-
-    def _pack_sensor(self, seq_val: int) -> bytes:
-        ts_bytes = self.state["timestamp_str"].encode("utf-8")[:31].ljust(32, b"\x00")
-        return SHM_SENSOR_STRUCT.pack(
-            seq_val,
-            SHM_MAGIC,
-            SHM_VERSION,
-            0,
-            float(self.state["temperature"]),
-            float(self.state["air_humidity"]),
-            float(self.state["soil_humidity"]),
-            int(self.state["face_state"]),
-            int(self.state["motor_state"]),
-            int(self.state["auto_mode"]),
-            int(self.state["sensor_epoch_ms"]),
-            ts_bytes,
-        )
-
-    def _pack_chart(self) -> bytes:
-        date_bytes = self.state["chart_date"].encode("utf-8")[:31].ljust(32, b"\x00")
-        vals = list(self.state["chart_values"][:MAX_CHART_POINTS])
-        if len(vals) < MAX_CHART_POINTS:
-            vals.extend([0.0] * (MAX_CHART_POINTS - len(vals)))
-
-        ticks_bytes = b"".join(
-            str(t).encode("ascii", errors="ignore")[:7].ljust(CHART_TICK_LEN, b"\x00")
-            for t in (self.state["chart_ticks"][:CHART_X_TICKS] + [""] * CHART_X_TICKS)[:CHART_X_TICKS]
-        )
-        return SHM_CHART_STRUCT.pack(
-            int(self.chart_seq),
-            int(self.state["chart_type"]),
-            int(self.state["chart_status"]),
-            int(self.state["chart_count"]),
-            float(self.state["chart_min"]),
-            float(self.state["chart_max"]),
-            date_bytes,
-            *vals,
-            ticks_bytes,
-        )
-
-    def flush_sensor(self) -> None:
-        """Chỉ ghi Plane 1 (offset 0..79) — bảo toàn hoàn toàn dữ liệu Chart ở Plane 2."""
-        base = self._next_even_base()
-        seq_odd = (base + 1) & 0xFFFFFFFF
-        seq_even = (base + 2) & 0xFFFFFFFF
-
-        struct.pack_into("<I", self.mm, 0, seq_odd)
-        packed = self._pack_sensor(seq_odd)
-        self.mm[0:SHM_SENSOR_STRUCT.size] = packed
-        struct.pack_into("<I", self.mm, 0, seq_even)
-        self.mm.flush()
-
-    def flush_chart(self) -> None:
-        """Chỉ ghi Plane 2 (offset 80..663) — bảo toàn hoàn toàn Plane 1 của server_tcp."""
-        base = self._next_even_base()
-        seq_odd = (base + 1) & 0xFFFFFFFF
-        seq_even = (base + 2) & 0xFFFFFFFF
-
-        struct.pack_into("<I", self.mm, 0, seq_odd)
-        packed = self._pack_chart()
-        self.mm[SHM_CHART_OFFSET:SHM_TOTAL_SIZE] = packed
-        struct.pack_into("<I", self.mm, 0, seq_even)
-        self.mm.flush()
-
-    def flush_all(self) -> None:
-        """Khởi tạo toàn bộ 664 byte lần đầu lúc startup."""
-        base = self._next_even_base()
-        seq_odd = (base + 1) & 0xFFFFFFFF
-        seq_even = (base + 2) & 0xFFFFFFFF
-
-        struct.pack_into("<I", self.mm, 0, seq_odd)
-        self.mm[0:SHM_SENSOR_STRUCT.size] = self._pack_sensor(seq_odd)
-        self.mm[SHM_CHART_OFFSET:SHM_TOTAL_SIZE] = self._pack_chart()
-        struct.pack_into("<I", self.mm, 0, seq_even)
-        self.mm.flush()
-
-    def flush(self) -> None:
-        self.flush_sensor()
-
-    def close(self) -> None:
-        if self.mm:
-            self.mm.close()
-            self.mm = None
-        if self.fd >= 0:
-            os.close(self.fd)
-            self.fd = -1
+    # Đóng gói 592 bytes phần đầu (offset 0..591) theo định dạng Little-Endian "<6I 2f 32s 120f 48s"
+    prefix = CHART_PREFIX_STRUCT.pack(
+        CHART_MAGIC,                # Offset 0:  0x43485254 ("CHRT")
+        CHART_VERSION,              # Offset 4:  Phiên bản ABI = 2
+        int(chart_seq) & 0xFFFFFFFF,# Offset 8:  Ép về uint32 tránh tràn số khi chạy nhiều năm
+        int(chart_type),            # Offset 12: Loại cảm biến (0/1/2)
+        int(chart_status),          # Offset 16: READY (2) hoặc ERROR (3)
+        int(chart_count),           # Offset 20: Số điểm hợp lệ thực tế (0..120)
+        float(chart_min),           # Offset 24: Giá trị cực tiểu
+        float(chart_max),           # Offset 28: Giá trị cực đại
+        date_bytes,                 # Offset 32..63: Chuỗi mô tả ngày (32 bytes)
+        *vals,                      # Offset 64..543: 120 số thực IEEE-754 float32 (480 bytes)
+        ticks_bytes,                # Offset 544..591: 6 nhãn trục X liền kề (48 bytes)
+    )
+    # Tính IEEE 802.3 CRC32 trên toàn bộ 592 bytes đầu; '& 0xFFFFFFFF' đảm bảo unsigned 32-bit
+    crc = zlib.crc32(prefix) & 0xFFFFFFFF
+    # Ghép thêm 8 bytes phần đuôi (crc32, reserved=0) -> hoàn thiện đúng 600 bytes
+    return prefix + CHART_TRAILER_STRUCT.pack(crc, 0)
 
 
+# ==============================================================================
+# HÀM GHI FILE NGUYÊN TỬ TRÊN RAM TMPFS (CHỐNG TORN READ TUYỆT ĐỐI)
+# ==============================================================================
+def write_chart_blob_atomic(path: str, blob: bytes) -> None:
+    """
+    Ghi khối dữ liệu 600 bytes xuống RAM tmpfs theo kỹ thuật Write-Temp-Then-Replace:
+      1. Ghi đủ 600 bytes vào file tạm `<path>.tmp` với quyền chặt 0640.
+      2. Đóng descriptor để đẩy dữ liệu ra bộ đệm trang (page cache).
+      3. Gọi `os.replace(tmp_path, path)` (ánh xạ syscall rename(2) nguyên tử của POSIX).
+
+    Đảm bảo tiến trình `ce224_hmi` khi open()/read() `/run/ce224/chart.bin` chỉ có thể
+    thấy trọn vẹn bản cũ hoặc trọn vẹn bản mới — KHÔNG BAO GIỜ đọc trúng file ghi dở.
+    """
+    parent = os.path.dirname(path)
+    if parent:
+        # Tạo thư mục cha (vd /run/ce224) với quyền 0750 nếu chưa tồn tại
+        os.makedirs(parent, mode=0o750, exist_ok=True)
+    # Đường dẫn file tạm nằm CÙNG hệ thống tệp (tmpfs) để rename(2) diễn ra nguyên tử O(1)
+    tmp_path = f"{path}.tmp"
+    # Mở file tạm ở mức syscall với quyền 0640 (owner RW, group R, other none)
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    try:
+        # Ghi toàn bộ khối 600 bytes vào file tạm (kích thước < 1 page 4KB nên ghi trọn gói)
+        os.write(fd, blob)
+        if hasattr(os, "fchmod"):
+            try:
+                # Cưỡng bức lại quyền 0640 phòng trường hợp umask cắt mất bit đọc của nhóm ce224
+                os.fchmod(fd, 0o640)
+            except OSError:
+                pass
+    finally:
+        # Luôn đóng file descriptor kể cả khi có ngoại lệ để tránh rò rỉ FD
+        os.close(fd)
+    # Hoán đổi con trỏ inode nguyên tử: /run/ce224/chart.bin.tmp -> /run/ce224/chart.bin
+    os.replace(tmp_path, path)
+
+
+# ==============================================================================
+# HÀM XÁC THỰC DANH TÍNH TIẾN TRÌNH CLIENT QUA KERNEL (LINUX SO_PEERCRED)
+# ==============================================================================
+def check_peer_cred(conn: socket.socket) -> bool:
+    """
+    Kiểm tra quyền truy cập của tiến trình kết nối vào `/run/ce224/db.sock` bằng
+    tùy chọn socket `SO_PEERCRED` do nhân Linux cung cấp (không thể giả mạo từ userspace).
+
+    Chỉ chấp nhận kết nối từ:
+      - `uid == 0` (root — phục vụ script quản trị / test E2E)
+      - `uid == os.geteuid()` (cùng user không đặc quyền `ce224`)
+      - `gid == os.getegid()` (cùng nhóm `ce224`, vd: ce224_tcp_server, ce224_hmi, web)
+    Trên hệ điều hành không có SO_PEERCRED (như Windows khi chạy Unit Test) trả về True.
+    """
+    if not hasattr(socket, "SO_PEERCRED"):
+        # Môi trường host không phải Linux (vd Windows CI) -> bỏ qua kiểm tra kernel cred
+        return True
+    try:
+        # Đọc cấu trúc C `struct ucred { pid_t pid; uid_t uid; gid_t gid; }` (3 số int 32-bit)
+        raw = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _pid, uid, gid = struct.unpack("3i", raw)
+        # So khớp danh tính thực tế do kernel xác nhận
+        return uid == 0 or uid == os.geteuid() or gid == os.getegid()
+    except OSError:
+        # Từ chối kết nối theo nguyên tắc Fail-Closed nếu không đọc được chứng thực
+        return False
+
+
+# ==============================================================================
+# LỚP CHÍNH: DatabaseManager — QUẢN LÝ SQLITE WAL, LỊCH SỬ & SERVER SOCKET IPC
+# ==============================================================================
 class DatabaseManager:
+    """
+    Lõi dịch vụ lịch sử CE224 v2 chạy đơn luồng theo mô hình sự kiện `selectors`:
+      - Mở CSDL SQLite ở chế độ WAL + INCREMENTAL auto_vacuum cho phép Web Flask
+        đọc song song mà không tranh chấp khóa ghi.
+      - Nhận JSON / lệnh văn bản qua Unix SOCK_STREAM (`/run/ce224/db.sock`).
+      - Ghi `sensor_readings` có điều tiết chu kỳ (mặc định 5 phút) kèm kiểm tra
+        đồng hồ >= 2026; ghi `watering_log` đúng tại cạnh chuyển ON <-> OFF.
+      - Truy vấn, lấy mẫu xuống tối đa 120 điểm, đóng gói 600B + CRC32 và xuất
+        nguyên tử ra `/run/ce224/chart.bin`, sau đó bắn wakeup tới HMI.
+    """
+
     def __init__(
         self,
         db_path: str,
         db_interval_sec: float = DEFAULT_DB_INTERVAL_SEC,
-        tcp_host: str = DEFAULT_TCP_CTRL_HOST,
-        tcp_port: int = DEFAULT_TCP_CTRL_PORT,
+        retention_days: int = DEFAULT_RETENTION_DAYS,
+        sock_path: str = DB_SOCK_PATH,
+        hmi_sock_path: str = HMI_SOCK_PATH,
+        chart_bin_path: str = CHART_BIN_PATH,
+        allow_clock_bypass: bool = False,
+        seed_if_empty: bool = False,
     ):
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        """Khởi tạo kết nối SQLite WAL, cấu trúc bảng và khôi phục trạng thái throttle."""
+        # Bảo đảm thư mục cha của file DB (vd /var/lib/ce224) đã tồn tại trước khi connect
+        db_dir = os.path.dirname(db_path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+
+        # Lưu cấu hình đường dẫn & chính sách bảo vệ Flash
         self.db_path = db_path
-        self.db_interval_sec = max(0.0, float(db_interval_sec))
-        self.tcp_host = tcp_host
-        self.tcp_port = int(tcp_port)
+        self.db_interval_sec = max(0.0, float(db_interval_sec))  # Không cho phép chu kỳ âm
+        self.retention_days = max(1, int(retention_days))        # Giữ tối thiểu 1 ngày lịch sử
+        self.sock_path = sock_path
+        self.hmi_sock_path = hmi_sock_path
+        self.chart_bin_path = chart_bin_path
+        self.allow_clock_bypass = allow_clock_bypass  # Chỉ bật true trong môi trường kiểm thử đặc biệt
 
+        # Mở kết nối SQLite tới file trên đĩa Flash (check_same_thread=False hỗ trợ gọi linh hoạt từ test)
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
+        # Bật Write-Ahead Logging: cho phép nhiều reader (Web Flask) đọc đồng thời không bị chặn bởi writer
         self.conn.execute("PRAGMA journal_mode=WAL;")
+        # synchronous=NORMAL: an toàn với WAL khi mất điện/crash tiến trình nhưng giảm mạnh fsync trên thẻ SD
         self.conn.execute("PRAGMA synchronous=NORMAL;")
+        # Chờ tối đa 5000 ms nếu DB đang bận checkpoint thay vì ném lỗi SQLITE_BUSY ngay lập tức
         self.conn.execute("PRAGMA busy_timeout=5000;")
+        # Cho phép thu hồi từng cụm trang trống (incremental_vacuum) mà không phải viết lại toàn bộ file DB
+        self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL;")
+        # Khởi tạo lược đồ bảng tối giản (chỉ 2 bảng lịch sử) và chạy di trú cột nếu nâng cấp từ DB cũ
         self._init_schema()
-        self._seed_if_empty()
+        if seed_if_empty:
+            # Tùy chọn --seed: tạo 24 điểm hình sin mẫu trong ngày hôm nay khi DB mới tinh (phục vụ demo)
+            self._seed_if_empty()
 
-        row_id = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM sensor_readings").fetchone()
-        self.last_seen_id = int(row_id[0] or 0)
-        self.last_db_insert_mono = 0.0
+        # Khởi tạo các biến trạng thái runtime trên RAM
+        self.chart_seq = 0                                # Bộ đếm tăng đơn điệu mỗi khi xuất chart.bin mới
+        self.last_db_insert_mono = 0.0                    # Mốc monotonic lần INSERT sensor_readings gần nhất
+        self.last_maintenance_mono = time.monotonic()     # Mốc monotonic bắt đầu đếm chu kỳ bảo trì 24 giờ
+        self.last_motor_state = self._load_last_motor_state()  # Khôi phục trạng thái bơm dang dở từ watering_log
+        self.last_soil_humidity = 45.0                    # Giá trị độ ẩm đất dự phòng cho pump_event nếu thiếu field
 
-        self.shm = ShmWriter()
-        self._sync_latest_to_shm()
-        self._sync_system_state_to_db("INIT")
+        # Khởi tạo đồng hồ throttle dựa vào độ tuổi dòng sensor mới nhất trong DB
+        # (Tránh kịch bản dịch vụ restart liên tục làm ghi tràn Flash trong vòng chưa đầy 5 phút)
+        row = self.conn.execute(
+            "SELECT timestamp, soil_humidity FROM sensor_readings ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row:
+            # Cập nhật lại độ ẩm đất gần nhất biết được từ lịch sử
+            self.last_soil_humidity = float(row[1])
+            try:
+                # Chuyển chuỗi ISO-8601 về datetime để tính tuổi bản ghi cuối so với hiện tại
+                latest_dt = datetime.datetime.fromisoformat(str(row[0]).replace(" ", "T")[:19])
+                age_s = (datetime.datetime.now() - latest_dt).total_seconds()
+                if 0.0 <= age_s < self.db_interval_sec:
+                    # Bản ghi cuối còn mới hơn db_interval_sec -> nạp mốc throttle để không ghi trùng ngay
+                    self.last_db_insert_mono = time.monotonic()
+            except ValueError:
+                pass
 
-        # Khởi tạo đồng hồ throttle dựa vào độ tuổi dòng mới nhất trong DB
-        latest_ts = str(self.shm.state["timestamp_str"])
-        try:
-            latest_dt = datetime.datetime.fromisoformat(latest_ts.replace(" ", "T")[:19])
-            age_s = (datetime.datetime.now() - latest_dt).total_seconds()
-            if 0.0 <= age_s < self.db_interval_sec:
-                self.last_db_insert_mono = time.monotonic()
-        except ValueError:
-            pass
-
-        # Tạo Unix DGRAM socket
-        if os.path.exists(DB_SOCK_PATH):
-            os.unlink(DB_SOCK_PATH)
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        self.sock.bind(DB_SOCK_PATH)
-        os.chmod(DB_SOCK_PATH, 0o666)
-        self.sock.settimeout(0.5)
+        # Tài nguyên socket & bộ chọn sự kiện I/O (được cấp phát khi gọi run())
+        self.notify_sock: Optional[socket.socket] = None     # Socket DGRAM gửi wakeup sang ce224_hmi
+        self.server_sock: Optional[socket.socket] = None     # Socket STREAM lắng nghe tại /run/ce224/db.sock
+        self.sel: Optional[selectors.BaseSelector] = None    # Đối tượng epoll/select quản lý đa kết nối
+        self._client_bufs: dict = {}                         # Bộ đệm đọc từng phần (line framing) theo từng socket client
 
     def _init_schema(self) -> None:
+        """
+        Tạo lược đồ CSDL tối giản chỉ gồm 2 bảng lịch sử cần lưu dài hạn trên Flash:
+          1. `sensor_readings`: chuỗi thời gian cảm biến (nhiệt độ, ẩm KK, ẩm đất, face_state)
+             + chỉ mục B-Tree `idx_timestamp` tăng tốc truy vấn biểu đồ theo khoảng thời gian.
+          2. `watering_log`: nhật ký từng phiên bơm nước (start_time -> end_time, chế độ, nguồn lệnh,
+             độ ẩm kích hoạt) + chỉ mục `idx_watering_start` tăng tốc xóa dữ liệu cũ 90 ngày.
+        Lưu ý: Cố ý KHÔNG tạo `system_state` hay `command_queue` để loại bỏ hoàn toàn ghi Flash mỗi 2s.
+        """
         self.conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS sensor_readings (
@@ -315,63 +455,67 @@ class DatabaseManager:
                 created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
             );
             CREATE INDEX IF NOT EXISTS idx_timestamp ON sensor_readings(timestamp);
-            CREATE INDEX IF NOT EXISTS idx_created_at ON sensor_readings(created_at);
 
             CREATE TABLE IF NOT EXISTS watering_log (
                 id               INTEGER PRIMARY KEY AUTOINCREMENT,
                 start_time       TEXT    NOT NULL,
                 end_time         TEXT,
                 mode             TEXT    NOT NULL,
+                source           TEXT    NOT NULL DEFAULT 'HMI',
                 trigger_humidity REAL
             );
-
-            CREATE TABLE IF NOT EXISTS system_state (
-                id            INTEGER PRIMARY KEY CHECK (id = 1),
-                temperature   REAL    NOT NULL DEFAULT 27.5,
-                air_humidity  REAL    NOT NULL DEFAULT 65.2,
-                soil_humidity REAL    NOT NULL DEFAULT 42.0,
-                face_state    INTEGER NOT NULL DEFAULT 1,
-                motor_state   INTEGER NOT NULL DEFAULT 0,
-                auto_mode     INTEGER NOT NULL DEFAULT 0,
-                last_source   TEXT    NOT NULL DEFAULT 'INIT',
-                updated_at    TEXT    NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS command_queue (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT    NOT NULL,
-                source     TEXT    NOT NULL,
-                cmd_type   TEXT    NOT NULL,
-                payload    TEXT    NOT NULL,
-                dispatched INTEGER NOT NULL DEFAULT 0
-            );
+            CREATE INDEX IF NOT EXISTS idx_watering_start ON watering_log(start_time);
             """
         )
-        now_ts = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        self.conn.execute(
-            "INSERT OR IGNORE INTO system_state "
-            "(id, temperature, air_humidity, soil_humidity, face_state, motor_state, auto_mode, last_source, updated_at) "
-            "VALUES (1, 27.5, 65.2, 42.0, 1, 0, 0, 'INIT', ?)",
-            (now_ts,),
-        )
+        # Di trú nhẹ tương thích ngược: nếu mở file DB cũ từ v1 chưa có cột 'source' thì tự bổ sung
+        cols = [r[1] for r in self.conn.execute("PRAGMA table_info(watering_log)").fetchall()]
+        if "source" not in cols:
+            self.conn.execute("ALTER TABLE watering_log ADD COLUMN source TEXT NOT NULL DEFAULT 'HMI'")
+        # Chốt giao dịch tạo bảng & chỉ mục xuống SQLite WAL
         self.conn.commit()
 
+    def _load_last_motor_state(self) -> int:
+        """
+        Khôi phục trạng thái máy bơm trước lần khởi động lại gần nhất từ bảng `watering_log`.
+        Nếu bản ghi mới nhất vẫn còn `end_time IS NULL` nghĩa là phiên tưới trước đang mở (bơm = 1),
+        giúp sự kiện tắt bơm kế tiếp cập nhật đúng `end_time` thay vì bỏ sót.
+        """
+        row = self.conn.execute(
+            "SELECT end_time FROM watering_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row and row[0] is None:
+            # Phiên tưới gần nhất chưa đóng -> đánh dấu trạng thái hiện tại là ON (1)
+            return 1
+        # Không có phiên nào đang mở -> trạng thái ban đầu là OFF (0)
+        return 0
+
     def _seed_if_empty(self) -> None:
+        """
+        Nạp 24 điểm dữ liệu cảm biến mô phỏng dạng sóng sin/cos trải đều từ 00:00 hôm nay
+        tới thời điểm hiện tại nếu bảng `sensor_readings` đang hoàn toàn rỗng (chế độ --seed).
+        """
         cur = self.conn.execute("SELECT COUNT(*) FROM sensor_readings")
         if cur.fetchone()[0] > 0:
+            # DB đã có dữ liệu thật -> tuyệt đối không ghi đè hay chèn dữ liệu giả
             return
         now = datetime.datetime.now()
+        # Mốc 00:00:00 đầu ngày hôm nay
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        # Tổng số phút đã trôi qua trong ngày (tối thiểu 1 phút để tránh chia 0 lúc 00:00)
         span_min = max(1, (now - start).seconds // 60)
         rows = []
         for i in range(24):
+            # Phân bố đều 24 mốc thời gian trong khoảng [00:00 .. hiện tại]
             t = start + datetime.timedelta(minutes=int((i * span_min) / 23))
             phase = i * (2.0 * math.pi / 24.0)
+            # Sinh đường cong vật lý tự nhiên: nhiệt độ tăng trưa (~22..31°C), ẩm KK ngược pha nhiệt độ
             temp = round(26.5 + 4.5 * math.sin(phase - 1.2), 1)
             air = round(68.0 - 8.0 * math.sin(phase - 1.2), 1)
+            # Độ ẩm đất giảm dần theo thời gian do bay hơi, dao động nhẹ quanh 30..48%
             soil = round(45.0 - 0.6 * i + 3.0 * math.cos(phase), 1)
             face = compute_face_state(temp, soil)
             rows.append((t.strftime("%Y-%m-%dT%H:%M:%S"), temp, air, soil, face))
+        # Chèn trọn 24 dòng trong 1 transaction duy nhất (tối ưu số lần fsync WAL)
         self.conn.executemany(
             "INSERT INTO sensor_readings (timestamp, temperature, air_humidity, soil_humidity, face_state) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -379,183 +523,195 @@ class DatabaseManager:
         )
         self.conn.commit()
 
-    def _sync_system_state_to_db(self, source: str) -> None:
-        now_ts = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        self.conn.execute(
-            """
-            INSERT INTO system_state
-                (id, temperature, air_humidity, soil_humidity, face_state, motor_state, auto_mode, last_source, updated_at)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                temperature   = excluded.temperature,
-                air_humidity  = excluded.air_humidity,
-                soil_humidity = excluded.soil_humidity,
-                face_state    = excluded.face_state,
-                motor_state   = excluded.motor_state,
-                auto_mode     = excluded.auto_mode,
-                last_source   = excluded.last_source,
-                updated_at    = excluded.updated_at
-            """,
-            (
-                float(self.shm.state["temperature"]),
-                float(self.shm.state["air_humidity"]),
-                float(self.shm.state["soil_humidity"]),
-                int(self.shm.state["face_state"]),
-                int(self.shm.state["motor_state"]),
-                int(self.shm.state["auto_mode"]),
-                source,
-                now_ts,
-            ),
-        )
-        self.conn.commit()
-
-    def _sync_latest_to_shm(self) -> None:
-        cur = self.conn.execute(
-            "SELECT timestamp, temperature, air_humidity, soil_humidity, face_state "
-            "FROM sensor_readings ORDER BY id DESC LIMIT 1"
-        )
-        row = cur.fetchone()
-        if row:
-            ts, temp, air, soil, face = row
-            self.shm.state["temperature"] = float(temp)
-            self.shm.state["air_humidity"] = float(air)
-            self.shm.state["soil_humidity"] = float(soil)
-            self.shm.state["face_state"] = int(face)
-            self.shm.state["timestamp_str"] = str(ts)
-            self.shm.state["sensor_epoch_ms"] = int(time.time() * 1000)
-
-        st_row = self.conn.execute(
-            "SELECT motor_state, auto_mode FROM system_state WHERE id = 1"
-        ).fetchone()
-        if st_row:
-            self.shm.state["motor_state"] = int(st_row[0])
-            self.shm.state["auto_mode"] = int(st_row[1])
-        self.shm.flush_sensor()
+    def is_clock_valid(self, ts_iso: str) -> bool:
+        """
+        Bộ bảo vệ tính hợp lệ đồng hồ (Clock Sanity Guard):
+        Chặn ghi bản ghi vào SQLite nếu mốc thời gian có năm < 2026 (dấu hiệu đặc trưng
+        của Orange Pi mất nguồn RTC DS3231 và chưa kịp đồng bộ NTP -> nhảy về 1970-01-01),
+        tránh làm nhiễm bẩn trục thời gian biểu đồ và khiến cơ chế retention xóa nhầm.
+        """
+        if self.allow_clock_bypass:
+            return True
+        try:
+            # Hỗ trợ cả dấu cách lẫn ký tự 'T' giữa ngày và giờ (chỉ lấy 19 ký tự YYYY-MM-DDTHH:MM:SS)
+            dt = datetime.datetime.fromisoformat(ts_iso.replace(" ", "T")[:19])
+            return dt.year >= MIN_VALID_CLOCK_YEAR
+        except ValueError:
+            # Chuỗi thời gian hỏng định dạng -> từ chối ghi
+            return False
 
     def notify_hmi(self, msg: str) -> None:
-        if not os.path.exists(HMI_SOCK_PATH):
+        """
+        Bắn gói tin đánh thức siêu nhẹ (non-blocking AF_UNIX SOCK_DGRAM) tới `/run/ce224/hmi.sock`
+        (vd: 'CHART_READY 5' hoặc 'CHART_ERR 5') để `ce224_hmi` chuyển màn hình ngay lập tức
+        mà không phải chờ tới chu kỳ polling dự phòng 250 ms.
+        """
+        if not self.notify_sock or not self.hmi_sock_path or not os.path.exists(self.hmi_sock_path):
+            # Nếu HMI chưa khởi chạy hoặc đang chạy unit test không có socket HMI -> bỏ qua êm ái
             return
         try:
-            self.sock.sendto(msg.encode("ascii"), HMI_SOCK_PATH)
+            self.notify_sock.sendto(msg.encode("ascii"), self.hmi_sock_path)
         except OSError:
+            # Nếu hàng đợi DGRAM đầy hoặc HMI vừa đóng socket -> không ảnh hưởng tiến trình DB
             pass
 
-    def forward_to_tcp_bridge(self, cmd_type: str, payload_dict: dict, source: str) -> bool:
-        """Ghi command_queue và gửi JSON line non-blocking (timeout 150ms) tới server_tcp (127.0.0.1:9001)."""
-        now_ts = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        payload_json = json.dumps(payload_dict, ensure_ascii=False)
-        cur = self.conn.execute(
-            "INSERT INTO command_queue (created_at, source, cmd_type, payload, dispatched) "
-            "VALUES (?, ?, ?, ?, 0)",
-            (now_ts, source, cmd_type, payload_json),
-        )
-        cmd_id = int(cur.lastrowid or 0)
+    def record_pump_transition(
+        self,
+        new_motor: int,
+        auto_mode: int,
+        soil_humidity: float,
+        source: str,
+        ts: str,
+    ) -> bool:
+        """
+        Ghi nhật ký bật/tắt máy bơm theo cơ chế bắt cạnh (edge-triggered):
+        CHỈ thực hiện thao tác ghi xuống SQLite `watering_log` khi trạng thái bơm thực sự
+        đổi chiều (0 -> 1 hoặc 1 -> 0). Nếu nhận lặp cùng trạng thái -> trả False, không chạm Flash.
+        """
+        # Chuẩn hóa trạng thái bơm mới về nhị phân nghiêm ngặt 0 hoặc 1
+        m_i = 1 if int(new_motor) else 0
+        prev_m = self.last_motor_state
+        if m_i == prev_m:
+            # Không có sự chuyển trạng thái -> bỏ qua để tránh tạo dòng trùng & giảm ghi Flash
+            return False
+
+        # Cập nhật trạng thái bơm ghi nhớ trong RAM ngay khi xác nhận chuyển đổi hợp lệ
+        self.last_motor_state = m_i
+        mode_str = "AUTO" if int(auto_mode) else "MANUAL"
+        # Chuẩn hóa nguồn phát lệnh (vd: HMI, WEB, TCP, ESP32), cắt tối đa 16 ký tự
+        src_str = (source or "HMI").upper()[:16]
+
+        if m_i == 1:
+            # Cạnh lên (OFF -> ON): mở một phiên tưới mới (end_time để NULL cho tới khi tắt bơm)
+            self.conn.execute(
+                "INSERT INTO watering_log (start_time, mode, source, trigger_humidity) "
+                "VALUES (?, ?, ?, ?)",
+                (ts, mode_str, src_str, float(soil_humidity)),
+            )
+        else:
+            # Cạnh xuống (ON -> OFF): chốt mốc end_time cho phiên tưới gần nhất vẫn đang mở
+            self.conn.execute(
+                "UPDATE watering_log SET end_time = ? "
+                "WHERE id = (SELECT id FROM watering_log WHERE end_time IS NULL ORDER BY id DESC LIMIT 1)",
+                (ts,),
+            )
+        # Lưu giao dịch sự kiện tưới xuống WAL ngay vì tần suất bật/tắt bơm rất thấp nhưng quan trọng
         self.conn.commit()
-
-        sent = False
-        try:
-            with socket.create_connection((self.tcp_host, self.tcp_port), timeout=0.15) as cli:
-                cli.settimeout(0.15)
-                cli.sendall((payload_json + "\n").encode("utf-8"))
-            sent = True
-        except OSError:
-            sent = False
-
-        if sent and cmd_id > 0:
-            self.conn.execute("UPDATE command_queue SET dispatched = 1 WHERE id = ?", (cmd_id,))
-            self.conn.commit()
-        return sent
-
-    def _apply_pump_state_change(self, new_motor: Optional[int], new_auto: Optional[int], ts: str) -> None:
-        if new_auto is not None:
-            self.shm.state["auto_mode"] = 1 if int(new_auto) else 0
-        if new_motor is not None:
-            m_i = 1 if int(new_motor) else 0
-            prev_m = int(self.shm.state["motor_state"])
-            self.shm.state["motor_state"] = m_i
-            mode_str = "AUTO" if int(self.shm.state["auto_mode"]) else "MANUAL"
-            if m_i == 1 and prev_m == 0:
-                self.conn.execute(
-                    "INSERT INTO watering_log (start_time, mode, trigger_humidity) VALUES (?, ?, ?)",
-                    (ts, mode_str, float(self.shm.state["soil_humidity"])),
-                )
-            elif m_i == 0 and prev_m == 1:
-                self.conn.execute(
-                    "UPDATE watering_log SET end_time = ? "
-                    "WHERE id = (SELECT id FROM watering_log WHERE end_time IS NULL ORDER BY id DESC LIMIT 1)",
-                    (ts,),
-                )
+        return True
 
     def handle_sensor_live(
         self,
         temp: float,
         air: float,
         soil: float,
+        face_state: Optional[int] = None,
         motor_state: Optional[int] = None,
-        auto_mode: Optional[int] = None,
+        auto_mode: int = 0,
+        pump_changed: bool = False,
         persist: Optional[bool] = None,
         timestamp_str: Optional[str] = None,
         source: str = "TCP",
-        shm_already_written: bool = False,
-    ) -> Tuple[int, bool]:
-        """Xử lý dữ liệu cảm biến real-time; chỉ INSERT SQLite mỗi 5 phút để bảo vệ Flash."""
+    ) -> Tuple[int, bool, bool]:
+        """
+        Xử lý gói telemetry thời gian thực từ `ce224_tcp_server` (gửi mỗi ~2 giây)
+        nhưng chỉ ghi xuống `sensor_readings` theo chu kỳ điều tiết 5 phút (bảo vệ Flash tối đa).
+
+        Chính sách ghi:
+          1. Nếu phát hiện bơm đổi trạng thái -> ghi ngay `watering_log` qua record_pump_transition().
+          2. Quyết định INSERT `sensor_readings`:
+             - `persist=True`  -> ép ghi (dùng cho lệnh chèn thủ công SENSOR_INSERT).
+             - `persist=False` -> cấm ghi (chỉ cập nhật bộ nhớ đệm & watering_log).
+             - `persist=None`  -> áp bộ lọc throttle `time.monotonic() - last >= db_interval_sec`.
+          3. Trước khi INSERT, bắt buộc vượt qua `is_clock_valid(ts)` (năm >= 2026).
+
+        Trả về bộ 3: `(face_state, db_inserted, pump_logged)`.
+        """
+        # Lấy mốc thời gian từ client hoặc tự tạo theo đồng hồ cục bộ chuẩn ISO-8601
         ts = timestamp_str or datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        face = compute_face_state(temp, soil)
+        # Ưu tiên dùng face_state đã tính từ tcp/sensor_diag.c, nếu thiếu thì tự tính bằng compute_face_state()
+        face = int(face_state) if face_state is not None else compute_face_state(temp, soil)
+        # Ghi nhớ độ ẩm đất mới nhất để điền trigger_humidity nếu sau đó nhận pump_event không kèm soil
+        self.last_soil_humidity = float(soil)
 
-        self.shm.state["temperature"] = temp
-        self.shm.state["air_humidity"] = air
-        self.shm.state["soil_humidity"] = soil
-        self.shm.state["face_state"] = face
-        self.shm.state["timestamp_str"] = ts
-        self.shm.state["sensor_epoch_ms"] = int(time.time() * 1000)
+        # Kiểm tra & ghi nhận cạnh chuyển trạng thái máy bơm (độc lập với chu kỳ throttle 5 phút)
+        pump_logged = False
+        if motor_state is not None and (pump_changed or int(motor_state) != self.last_motor_state):
+            pump_logged = self.record_pump_transition(
+                int(motor_state), int(auto_mode), soil, source, ts
+            )
 
-        self._apply_pump_state_change(motor_state, auto_mode, ts)
-
+        # Dùng time.monotonic() (không bị ảnh hưởng bởi NTP) để đếm chính xác khoảng cách 5 phút
         now_mono = time.monotonic()
         if persist is True:
             should_insert = True
         elif persist is False:
             should_insert = False
         else:
+            # Ghi ngay gói đầu tiên sau khi khởi động (last_db_insert_mono <= 0) hoặc khi đã đủ >= 300s
             should_insert = (self.last_db_insert_mono <= 0.0) or (
                 (now_mono - self.last_db_insert_mono) >= self.db_interval_sec
             )
 
+        db_inserted = False
         if should_insert:
-            cur = self.conn.execute(
-                "INSERT INTO sensor_readings (timestamp, temperature, air_humidity, soil_humidity, face_state) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (ts, temp, air, soil, face),
-            )
-            self.last_seen_id = max(self.last_seen_id, int(cur.lastrowid or 0))
-            self.last_db_insert_mono = now_mono
+            # Kiểm tra lớp bảo vệ đồng hồ hệ thống (>= năm 2026) trước khi chạm vào SQLite trên Flash
+            if self.is_clock_valid(ts):
+                self.conn.execute(
+                    "INSERT INTO sensor_readings (timestamp, temperature, air_humidity, soil_humidity, face_state) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (ts, float(temp), float(air), float(soil), face),
+                )
+                self.conn.commit()
+                # Chỉ cập nhật mốc throttle sau khi INSERT + commit thành công
+                self.last_db_insert_mono = now_mono
+                db_inserted = True
+            else:
+                # Ghi log cảnh báo ra journald (flush=True) và bỏ qua INSERT khi đồng hồ chưa có NTP/RTC
+                print(f"[DB] Bỏ qua INSERT sensor_readings vì đồng hồ chưa đồng bộ NTP/RTC ({ts})", flush=True)
 
-        self._sync_system_state_to_db(source)
-        if not shm_already_written:
-            self.shm.flush_sensor()
-            self.notify_hmi("SENSOR_UPD")
-        return face, should_insert
+        return face, db_inserted, pump_logged
 
-    def insert_sensor(
-        self,
-        temp: float,
-        air: float,
-        soil: float,
-        timestamp_str: Optional[str] = None,
-        source: str = "TCP",
-    ) -> None:
-        """Ghi ép buộc ngay vào SQLite + SHM (dùng cho test case hoặc mốc 5 phút)."""
-        self.handle_sensor_live(
-            temp=temp,
-            air=air,
-            soil=soil,
-            persist=True,
-            timestamp_str=timestamp_str,
-            source=source,
-            shm_already_written=False,
+    def run_maintenance(self) -> dict:
+        """
+        Tác vụ bảo trì định kỳ mỗi 24 giờ (chống đầy thẻ nhớ / ENOSPC khi chạy nhiều năm):
+          1. Xóa các bản ghi `sensor_readings` và `watering_log` cũ hơn `retention_days` (mặc định 90 ngày).
+          2. Chạy `PRAGMA incremental_vacuum(64)` trả lại tối đa 64 trang trống cho OS mà không khóa DB lâu.
+          3. Chạy `PRAGMA wal_checkpoint(TRUNCATE)` gộp file `-wal` về file `.db` chính và cắt kích thước `-wal` về 0.
+        """
+        # Tính mốc cắt thời gian theo chuẩn ISO-8601 (so sánh chuỗi trực tiếp tận dụng chỉ mục B-Tree)
+        cutoff = (datetime.datetime.now() - datetime.timedelta(days=self.retention_days)).strftime(
+            "%Y-%m-%dT%H:%M:%S"
         )
+        # Xóa dữ liệu cảm biến quá hạn lưu trữ 90 ngày
+        cur1 = self.conn.execute("DELETE FROM sensor_readings WHERE timestamp < ?", (cutoff,))
+        # Xóa lịch sử phiên tưới quá hạn lưu trữ 90 ngày
+        cur2 = self.conn.execute("DELETE FROM watering_log WHERE start_time < ?", (cutoff,))
+        self.conn.commit()
+        # Thu hồi dần các page trống về hệ điều hành (tương thích với PRAGMA auto_vacuum=INCREMENTAL)
+        self.conn.execute("PRAGMA incremental_vacuum(64);")
+        # Hợp nhất toàn bộ khung WAL vào file DB chính và cắt ngắn file sensor_data.db-wal về 0 byte
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        # Đặt lại mốc thời gian đơn điệu cho chu kỳ bảo trì 24 giờ tiếp theo
+        self.last_maintenance_mono = time.monotonic()
+        return {
+            "pruned_readings": int(cur1.rowcount or 0),
+            "pruned_watering": int(cur2.rowcount or 0),
+            "cutoff": cutoff,
+        }
 
-    def handle_chart_req(self, chart_type: int, range_mode: str, value: str = "") -> None:
+    def handle_chart_req(self, chart_type: int, range_mode: str, value: str = "") -> dict:
+        """
+        Truy vấn dữ liệu chuỗi thời gian từ `sensor_readings`, lấy mẫu giảm điểm về tối đa
+        120 điểm, dựng 6 nhãn trục X, đóng gói nhị phân 600B + CRC32, ghi nguyên tử ra
+        `/run/ce224/chart.bin` và đánh thức `ce224_hmi`.
+
+        Hỗ trợ 4 chế độ khung thời gian (`range_mode`):
+          - `TIME` : Từ mốc `HH:MM:SS` hôm nay -> thời điểm hiện tại (nhãn X dạng HH:MM).
+          - `DAYS` : Từ `00:00:00` của `N` ngày trước (1..30) -> hiện tại (nhãn X dạng DD/MM).
+          - `TODAY`: Toàn bộ ngày hôm nay từ `00:00:00` -> hiện tại (nhãn X dạng HH:MM).
+          - Khác   : Xem theo một ngày cụ thể `YYYY-MM-DD` (dùng toán tử LIKE tiền tố).
+        """
+        # Ánh xạ whitelisting chống SQL Injection khi nội suy tên cột vào câu SELECT
         col_map = {
             CHART_TEMP: "temperature",
             CHART_AIR_HUM: "air_humidity",
@@ -568,26 +724,30 @@ class DatabaseManager:
         now_iso = now.strftime("%Y-%m-%dT%H:%M:%S")
         rmode = range_mode.upper().strip()
 
+        # Cờ quyết định định dạng nhãn trục X: nhiều ngày dùng DD/MM, trong ngày dùng HH:MM
         is_multi_day = False
         if rmode == "TIME":
+            # Chuẩn hóa mốc giờ nhập từ UI TIME_PICK về HH:MM:SS an toàn
             hms = _normalize_hms(value or "00:00:00")
             start_iso = f"{today_iso}T{hms}"
             chart_date = f"{today_date.strftime('%d/%m')} {hms[:5]}-Nay"
+            # Truy vấn khoảng [start_iso .. now_iso] sử dụng chỉ mục idx_timestamp, sắp tăng dần
             rows = self.conn.execute(
                 f"SELECT timestamp, {col} FROM sensor_readings "
                 "WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC, id ASC",
                 (start_iso, now_iso),
             ).fetchall()
         elif rmode == "DAYS":
+            # Chế độ nhiều ngày: ép hiển thị trục X dạng ngày/tháng (DD/MM)
             is_multi_day = True
             try:
                 n_days = int(value)
             except (TypeError, ValueError):
                 n_days = 1
+            # Kẹp cứng phạm vi số ngày hợp lệ [1..30] khớp với UI DAYS_PICK
             n_days = max(1, min(30, n_days))
             start_day_dt = today_date - datetime.timedelta(days=n_days)
-            start_day = start_day_dt.isoformat()
-            start_iso = f"{start_day}T00:00:00"
+            start_iso = f"{start_day_dt.isoformat()}T00:00:00"
             chart_date = f"{n_days}ng ({start_day_dt.strftime('%d/%m')})"
             rows = self.conn.execute(
                 f"SELECT timestamp, {col} FROM sensor_readings "
@@ -595,6 +755,7 @@ class DatabaseManager:
                 (start_iso, now_iso),
             ).fetchall()
         elif rmode == "TODAY" or not rmode:
+            # Mặc định: lấy dữ liệu từ 00:00:00 hôm nay cho tới hiện tại
             start_iso = f"{today_iso}T00:00:00"
             chart_date = f"{today_date.strftime('%d/%m')} 00:00-Nay"
             rows = self.conn.execute(
@@ -603,6 +764,7 @@ class DatabaseManager:
                 (start_iso, now_iso),
             ).fetchall()
         else:
+            # Nhánh tương thích cũ: lọc theo tiền tố ngày cụ thể (vd "2026-05-01")
             date_iso = value if value else rmode
             chart_date = date_iso[:31]
             rows = self.conn.execute(
@@ -611,322 +773,466 @@ class DatabaseManager:
                 (f"{date_iso}%",),
             ).fetchall()
 
-        if not rows:
-            self.shm.chart_seq += 1
-            self.shm.state["chart_type"] = chart_type
-            self.shm.state["chart_status"] = CHART_STATUS_ERROR
-            self.shm.state["chart_count"] = 0
-            self.shm.state["chart_min"] = 0.0
-            self.shm.state["chart_max"] = 0.0
-            self.shm.state["chart_date"] = chart_date
-            self.shm.state["chart_values"] = [0.0] * MAX_CHART_POINTS
-            self.shm.state["chart_ticks"] = ["--:--"] * CHART_X_TICKS
-            self.shm.flush_chart()
-            self.notify_hmi("CHART_ERR Khong co du lieu")
-            return
+        # Tăng số thứ tự biểu đồ lên 1 cho mọi yêu cầu (cả thành công lẫn rỗng) để HMI nhận biết phản hồi mới
+        self.chart_seq += 1
 
+        if not rows:
+            # Không có bản ghi nào trong khung chọn -> đóng gói blob trạng thái CHART_STATUS_ERROR (3)
+            blob = pack_chart_blob(
+                chart_seq=self.chart_seq,
+                chart_type=chart_type,
+                chart_status=CHART_STATUS_ERROR,
+                chart_count=0,
+                chart_min=0.0,
+                chart_max=0.0,
+                chart_date=chart_date,
+                values=[],
+                ticks=["--:--"] * CHART_X_TICKS,
+            )
+            # Vẫn ghi nguyên tử xuống chart.bin để cơ chế polling dự phòng trên HMI phát hiện chart_seq đổi
+            write_chart_blob_atomic(self.chart_bin_path, blob)
+            # Bắn thông báo DGRAM đánh thức HMI hiển thị "Không có dữ liệu!"
+            self.notify_hmi(f"CHART_ERR {self.chart_seq}")
+            return {
+                "status": "empty",
+                "chart_seq": self.chart_seq,
+                "chart_status": CHART_STATUS_ERROR,
+                "count": 0,
+            }
+
+        # Hạ mẫu đều (Uniform Downsampling) khi số dòng vượt quá 120 điểm (vd xem 30 ngày ~ 8,640 dòng):
+        # Công thức round(i * (N-1) / (120-1)) giữ nguyên chính xác điểm ĐẦU (i=0) và điểm CUỐI (i=119)
         if len(rows) > MAX_CHART_POINTS:
             rows = [
                 rows[round(i * (len(rows) - 1) / (MAX_CHART_POINTS - 1))]
                 for i in range(MAX_CHART_POINTS)
             ]
 
+        # Trích xuất mảng giá trị số thực để nạp vào float chart_values[120]
         values = [float(r[1]) for r in rows]
+        # Tạo đúng 6 nhãn mốc thời gian phân bố đều dọc trục X (từ điểm 0 tới điểm cuối len(rows)-1)
         ticks = []
         for k in range(CHART_X_TICKS):
             idx = round((k * (len(rows) - 1)) / max(1, CHART_X_TICKS - 1))
             ts = str(rows[idx][0])
             if is_multi_day and len(ts) >= 10:
+                # Cắt từ "YYYY-MM-DDTHH:MM:SS" -> "DD/MM" cho chế độ nhiều ngày
                 ticks.append(f"{ts[8:10]}/{ts[5:7]}")
             else:
+                # Cắt từ "YYYY-MM-DDTHH:MM:SS" -> "HH:MM" cho chế độ trong ngày
                 ticks.append(ts[11:16] if len(ts) >= 16 else ts[:5])
 
-        self.shm.chart_seq += 1
-        self.shm.state["chart_type"] = chart_type
-        self.shm.state["chart_status"] = CHART_STATUS_READY
-        self.shm.state["chart_count"] = len(values)
-        self.shm.state["chart_min"] = min(values)
-        self.shm.state["chart_max"] = max(values)
-        self.shm.state["chart_date"] = chart_date
-        self.shm.state["chart_values"] = values
-        self.shm.state["chart_ticks"] = ticks
-        self.shm.flush_chart()
-        self.notify_hmi(f"CHART_READY {chart_type}")
+        # Đóng gói trọn gói 600 bytes kèm thống kê min/max và mã toàn vẹn IEEE CRC32
+        blob = pack_chart_blob(
+            chart_seq=self.chart_seq,
+            chart_type=chart_type,
+            chart_status=CHART_STATUS_READY,
+            chart_count=len(values),
+            chart_min=min(values),
+            chart_max=max(values),
+            chart_date=chart_date,
+            values=values,
+            ticks=ticks,
+        )
+        # Ghi nguyên tử xuống /run/ce224/chart.bin trước khi báo HMI (đảm bảo khi HMI thức dậy file đã sẵn sàng)
+        write_chart_blob_atomic(self.chart_bin_path, blob)
+        # Gửi gói wakeup DGRAM tới ce224_hmi để mở ngay màn hình UI_STATE_CHART_VIEW
+        self.notify_hmi(f"CHART_READY {self.chart_seq}")
+        return {
+            "status": "ok",
+            "chart_seq": self.chart_seq,
+            "chart_status": CHART_STATUS_READY,
+            "count": len(values),
+            "min": min(values),
+            "max": max(values),
+            "last": values[-1],
+        }
 
-    def handle_motor_cmd(self, state: int, mode: str = "MANUAL", source: str = "HMI") -> None:
-        now_ts = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        mode_u = mode.upper() if mode else "MANUAL"
-        auto_i = 1 if mode_u == "AUTO" else 0
-        state_i = 1 if state else 0
-        src_u = source.upper() if source else "HMI"
+    def process_message(self, raw_line: str) -> dict:
+        """
+        Bộ phân tuyến thông điệp (Protocol Dispatcher) cho từng dòng nhận trên `/run/ce224/db.sock`.
+        Hỗ trợ song song 2 giao thức giúp tương thích cả client C tốc độ cao lẫn JSON linh hoạt:
+          1. Giao thức JSON-Line (bắt đầu bằng '{'): dùng bởi `ce224_tcp_server` & script test.
+          2. Giao thức Text gọn nhẹ:
+               - `CHART_REQ <type> [TODAY | TIME HH:MM:SS | DAYS N | YYYY-MM-DD]` (từ `ipc_client.c`)
+               - `SENSOR_INSERT <temp> <air> <soil> [timestamp]` (chèn cưỡng bức cho test/CLI)
+               - `PING` (kiểm tra sống còn của dịch vụ)
+        """
+        raw = raw_line.strip()
+        if not raw:
+            # Bỏ qua dòng trắng / ký tự xuống dòng thừa
+            return {"status": "ignored"}
 
-        self._apply_pump_state_change(state_i, auto_i, now_ts)
-        self.conn.commit()
-        self._sync_system_state_to_db(src_u)
-        self.shm.flush_sensor()
-        self.notify_hmi("SENSOR_UPD")
-
-        if src_u != "TCP":
-            self.forward_to_tcp_bridge(
-                "SET_MOTOR",
-                {
-                    "cmd": "SET_MOTOR",
-                    "motor_state": state_i,
-                    "mode": mode_u,
-                    "auto_mode": auto_i,
-                    "source": src_u,
-                    "timestamp": now_ts,
-                },
-                src_u,
-            )
-
-    def handle_mode_cmd(self, auto_mode: int, source: str = "HMI") -> None:
-        now_ts = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        auto_i = 1 if auto_mode else 0
-        src_u = source.upper() if source else "HMI"
-
-        self.shm.state["auto_mode"] = auto_i
-        self._sync_system_state_to_db(src_u)
-        self.shm.flush_sensor()
-        self.notify_hmi("SENSOR_UPD")
-
-        if src_u != "TCP":
-            self.forward_to_tcp_bridge(
-                "SET_MODE",
-                {
-                    "cmd": "SET_MODE",
-                    "mode": "AUTO" if auto_i else "MANUAL",
-                    "auto_mode": auto_i,
-                    "source": src_u,
-                    "timestamp": now_ts,
-                },
-                src_u,
-            )
-
-    def _reply(self, peer, payload: bytes) -> None:
-        if peer:
+        # Nhánh 1: Thông điệp định dạng JSON Object
+        if raw.startswith("{"):
             try:
-                self.sock.sendto(payload, peer)
-            except OSError:
-                pass
+                obj = json.loads(raw)
+            except ValueError as exc:
+                return {"status": "error", "msg": str(exc)}
+            if not isinstance(obj, dict):
+                return {"status": "error", "msg": "JSON root must be object"}
+            return self._process_json(obj)
 
-    def _process_json(self, obj: dict, peer) -> None:
+        # Nhánh 2: Thông điệp lệnh văn bản phân tách bằng dấu cách
+        parts = raw.split()
+        cmd = parts[0].upper()
+        if cmd == "CHART_REQ" and len(parts) >= 2:
+            # Phân tích cú pháp rút gọn lẫn cú pháp đầy đủ từ ipc_client.c
+            ctype = int(parts[1])
+            if len(parts) >= 4:
+                # Dạng đầy đủ: CHART_REQ <type> <TIME|DAYS|DATE> <value>
+                return self.handle_chart_req(ctype, parts[2], parts[3])
+            if len(parts) == 3:
+                # Dạng 3 tham số: tự suy luận chế độ dựa trên hình thái đối số thứ 3
+                arg = parts[2].upper()
+                if arg == "TODAY":
+                    return self.handle_chart_req(ctype, "TODAY", "")
+                if ":" in parts[2]:
+                    return self.handle_chart_req(ctype, "TIME", parts[2])
+                if parts[2].isdigit():
+                    return self.handle_chart_req(ctype, "DAYS", parts[2])
+                return self.handle_chart_req(ctype, "DATE", parts[2])
+            # Dạng tối giản `CHART_REQ <type>`: mặc định xem ngày hôm nay
+            return self.handle_chart_req(ctype, "TODAY", "")
+        if cmd == "SENSOR_INSERT" and len(parts) >= 4:
+            # Chèn trực tiếp 1 bản ghi cảm biến (persist=True bỏ qua bộ đếm throttle 5 phút)
+            ts = parts[4] if len(parts) >= 5 else None
+            face, inserted, _ = self.handle_sensor_live(
+                float(parts[1]), float(parts[2]), float(parts[3]),
+                persist=True, timestamp_str=ts, source="MANUAL_INSERT",
+            )
+            return {"status": "ok", "db_inserted": inserted, "face_state": face}
+        if cmd == "PING":
+            return {"status": "ok", "msg": "PONG"}
+        return {"status": "error", "msg": f"Unknown command: {cmd}"}
+
+    def _process_json(self, obj: dict) -> dict:
+        """
+        Xử lý các bản tin JSON RPC từ `ce224_tcp_server` và công cụ quản trị:
+          - `sensor_live` / `sensor` / `insert`: lưu telemetry (có throttle 5p trừ `insert`) & bắt cạnh bơm.
+          - `pump_event` : ghi nhận sự kiện bật/tắt bơm phát sinh từ lệnh điều khiển HMI/Web.
+          - `mode_event` : xác nhận sự kiện chuyển chế độ (không gây ghi Flash vô ích).
+          - `chart`      : kích hoạt truy vấn biểu đồ và xuất `/run/ce224/chart.bin`.
+          - `maintenance`: cho phép kích hoạt dọn DB 90 ngày + checkpoint WAL theo yêu cầu.
+          - `ping`       : health-check trả về `PONG`.
+        """
+        # Chấp nhận cả khóa 'action' lẫn 'cmd' để tương thích nhiều client khác nhau
         action = str(obj.get("action", obj.get("cmd", ""))).lower().strip()
         source = str(obj.get("source", "TCP")).upper()
 
-        if action in ("sensor_live", "sensor"):
+        if action in ("sensor_live", "sensor", "insert"):
+            # Hỗ trợ cấu trúc JSON phẳng lẫn JSON lồng trong khóa "sensors" / "data"
             d = obj.get("sensors", obj.get("data", obj))
             temp = float(d.get("temperature", d.get("temp")))
             air = float(d.get("air_humidity", d.get("humidity", d.get("hum"))))
             soil = float(d.get("soil_humidity", d.get("soil_moisture", d.get("soil"))))
+            face_in = obj.get("face_state")
             motor = obj.get("motor_state", d.get("motor_state"))
-            auto = obj.get("auto_mode", d.get("auto_mode"))
-            persist = obj.get("persist")
+            auto = int(obj.get("auto_mode", d.get("auto_mode", 0)) or 0)
+            pump_changed = bool(obj.get("pump_changed", False))
+            # Hành động 'insert' luôn ép ghi DB; 'sensor_live' tôn trọng throttle 5 phút
+            persist = True if action == "insert" else obj.get("persist")
             ts = obj.get("timestamp") or d.get("timestamp")
-            shm_done = bool(obj.get("shm_already_written", False))
-            face, inserted = self.handle_sensor_live(
-                temp, air, soil, motor_state=motor, auto_mode=auto,
-                persist=persist, timestamp_str=ts, source=source,
-                shm_already_written=shm_done,
-            )
-            self._reply(peer, json.dumps({
-                "status": "ok",
-                "shm_updated": True,
-                "db_inserted": inserted,
-                "face_state": face,
-            }).encode("utf-8"))
-        elif action == "insert":
-            d = obj.get("data", obj.get("sensors", obj))
-            ts = obj.get("timestamp") or d.get("timestamp")
-            self.insert_sensor(
-                float(d.get("temperature", d.get("temp"))),
-                float(d.get("air_humidity", d.get("humidity", d.get("hum")))),
-                float(d.get("soil_humidity", d.get("soil_moisture", d.get("soil")))),
+            face, inserted, pump_logged = self.handle_sensor_live(
+                temp=temp,
+                air=air,
+                soil=soil,
+                face_state=int(face_in) if face_in is not None else None,
+                motor_state=int(motor) if motor is not None else None,
+                auto_mode=auto,
+                pump_changed=pump_changed,
+                persist=persist,
                 timestamp_str=ts,
                 source=source,
             )
-            self._reply(peer, json.dumps({"status": "ok", "db_inserted": True}).encode("utf-8"))
-        elif action == "motor":
-            st = int(obj["state"])
-            mode = str(obj.get("mode", "MANUAL"))
-            self.handle_motor_cmd(st, mode, source=str(obj.get("source", "FLASK")))
-            self._reply(peer, json.dumps({"status": "ok"}).encode("utf-8"))
-        elif action == "mode":
-            am = int(obj["auto_mode"])
-            self.handle_mode_cmd(am, source=str(obj.get("source", "FLASK")))
-            self._reply(peer, json.dumps({"status": "ok"}).encode("utf-8"))
-        elif action == "chart":
+            return {
+                "status": "ok",
+                "db_inserted": inserted,
+                "pump_logged": pump_logged,
+                "face_state": face,
+            }
+
+        if action == "pump_event":
+            # Sự kiện điều khiển bơm trực tiếp từ TCP server (HMI/Web gửi tới ctrl.sock -> báo sang db.sock)
+            ts = obj.get("timestamp") or datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+            motor = int(obj.get("motor_state", obj.get("state", 0)))
+            auto = int(obj.get("auto_mode", 0))
+            # Dùng độ ẩm đất gần nhất được cache trong RAM nếu gói pump_event không đính kèm
+            soil = float(obj.get("soil_humidity", self.last_soil_humidity))
+            logged = self.record_pump_transition(motor, auto, soil, source, ts)
+            return {"status": "ok", "pump_logged": logged}
+
+        if action == "mode_event":
+            # Chỉ lưu dấu mốc chuyển chế độ nếu bơm đang chạy hoặc trả OK (không ghi Flash vô ích)
+            return {"status": "ok"}
+
+        if action == "chart":
+            # Yêu cầu dựng biểu đồ qua JSON RPC (thay thế tương đương cho lệnh text CHART_REQ)
             ctype = int(obj.get("type", 0))
             rmode = str(obj.get("range_mode", "TODAY"))
             val = str(obj.get("value", obj.get("date", "")))
-            self.handle_chart_req(ctype, rmode, val)
-            self._reply(peer, json.dumps({
-                "status": "ok",
-                "chart_seq": self.shm.chart_seq,
-                "chart_status": int(self.shm.state["chart_status"]),
-            }).encode("utf-8"))
-        elif action == "db_resync":
-            row = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM sensor_readings").fetchone()
-            self.last_seen_id = int(row[0] or 0)
-            self.last_db_insert_mono = time.monotonic()
-            self._sync_latest_to_shm()
-            self._sync_system_state_to_db("RESYNC")
-            self.notify_hmi("SENSOR_UPD")
-            self._reply(peer, json.dumps({"status": "ok"}).encode("utf-8"))
-        elif action == "ping":
-            self._reply(peer, json.dumps({"status": "ok", "msg": "PONG"}).encode("utf-8"))
+            return self.handle_chart_req(ctype, rmode, val)
 
-    def process_message(self, msg: str, peer) -> None:
-        raw = msg.strip()
-        if not raw:
+        if action == "maintenance":
+            # Cho phép công cụ vận hành/test kích hoạt ngay tác vụ dọn 90 ngày + WAL checkpoint
+            return {"status": "ok", **self.run_maintenance()}
+
+        if action == "ping":
+            return {"status": "ok", "msg": "PONG"}
+
+        return {"status": "error", "msg": f"Unknown action: {action}"}
+
+    def _setup_sockets(self) -> None:
+        """
+        Khởi tạo 2 Unix Domain Socket và đăng ký socket lắng nghe vào `selectors`:
+          - `notify_sock` (AF_UNIX SOCK_DGRAM, non-blocking): gửi gói wakeup tới HMI.
+          - `server_sock` (AF_UNIX SOCK_STREAM, non-blocking, mode 0660, backlog 16):
+            tiếp nhận kết nối từ `ce224_tcp_server` và `ce224_hmi`.
+        """
+        sock_dir = os.path.dirname(self.sock_path)
+        if sock_dir:
+            # Bảo đảm thư mục /run/ce224 tồn tại với quyền rwxr-x--- (0750)
+            os.makedirs(sock_dir, mode=0o750, exist_ok=True)
+        if os.path.exists(self.sock_path):
+            # Xóa file socket cũ còn sót sau lần dừng đột ngột để tránh lỗi EADDRINUSE khi bind()
+            os.unlink(self.sock_path)
+
+        # Tạo socket datagram không khóa dùng cho notify_hmi()
+        self.notify_sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.notify_sock.setblocking(False)
+
+        # Tạo socket stream lắng nghe tại /run/ce224/db.sock
+        self.server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server_sock.bind(self.sock_path)
+        # Đặt quyền 0660 (owner & group ce224 đọc/ghi, chặn hoàn toàn user lạ trên hệ thống)
+        os.chmod(self.sock_path, 0o660)
+        # Hàng đợi tối đa 16 kết nối đồng thời chờ accept()
+        self.server_sock.listen(16)
+        self.server_sock.setblocking(False)
+
+        # Chọn cơ chế ghép kênh I/O tối ưu nhất của OS (epoll trên Linux ARM64)
+        self.sel = selectors.DefaultSelector()
+        # Đăng ký sự kiện đọc cho server_sock kèm nhãn data="ACCEPT" để phân biệt với client
+        self.sel.register(self.server_sock, selectors.EVENT_READ, data="ACCEPT")
+
+    def _accept_client(self) -> None:
+        """Chấp nhận kết nối mới tới `db.sock`, xác thực `SO_PEERCRED` rồi đưa vào vòng lặp selectors."""
+        assert self.server_sock is not None and self.sel is not None
+        try:
+            conn, _ = self.server_sock.accept()
+        except OSError:
+            # Kết nối bị hủy giữa chừng hoặc EAGAIN trên socket non-blocking
             return
-        if raw.startswith("{"):
+        # Lớp bảo mật tầng kernel: kiểm tra UID/GID của tiến trình gọi trước khi cấp bộ đệm
+        if not check_peer_cred(conn):
+            conn.close()
+            return
+        # Đặt kết nối client sang non-blocking để một client chậm không thể làm treo toàn bộ daemon
+        conn.setblocking(False)
+        # Cấp bộ đệm byte rỗng phục vụ lắp ghép khung dòng (newline framing) cho riêng client này
+        self._client_bufs[conn] = b""
+        # Đăng ký theo dõi sự kiện có dữ liệu đến (EVENT_READ) trên kết nối client
+        self.sel.register(conn, selectors.EVENT_READ, data="CLIENT")
+
+    def _close_client(self, conn: socket.socket) -> None:
+        """Gỡ đăng ký client khỏi `selectors`, giải phóng bộ đệm đọc và đóng socket an toàn."""
+        if self.sel is not None:
             try:
-                obj = json.loads(raw)
-                if isinstance(obj, dict):
-                    self._process_json(obj, peer)
-            except (ValueError, KeyError, TypeError) as exc:
-                self._reply(peer, json.dumps({"status": "error", "msg": str(exc)}).encode("utf-8"))
+                self.sel.unregister(conn)
+            except (KeyError, ValueError):
+                pass
+        # Thu hồi bộ đệm byte của client tránh rò rỉ RAM khi vận hành dài ngày
+        self._client_bufs.pop(conn, None)
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def _read_client(self, conn: socket.socket) -> None:
+        """
+        Đọc dữ liệu không khóa từ một client, tách từng thông điệp theo ký tự xuống dòng `\\n`,
+        gọi `process_message()` và trả phản hồi JSON kèm `\\n`.
+
+        Có cơ chế bảo vệ chống cạn RAM (DoS guard): tự ngắt kết nối nếu client gửi quá 16 KB
+        liên tiếp mà không có ký tự `\\n`.
+        """
+        try:
+            chunk = conn.recv(4096)
+        except OSError:
+            self._close_client(conn)
             return
 
-        parts = raw.split()
-        cmd = parts[0].upper()
+        if not chunk:
+            # Client đã đóng đầu gửi (EOF): xử lý nốt phần dữ liệu cuối còn trong bộ đệm (nếu không kèm '\n')
+            buf = self._client_bufs.get(conn, b"")
+            if buf.strip():
+                resp = self.process_message(buf.decode("utf-8", errors="replace"))
+                try:
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                except OSError:
+                    pass
+            self._close_client(conn)
+            return
 
-        if cmd == "CHART_REQ" and len(parts) >= 2:
-            ctype = int(parts[1])
-            if len(parts) >= 4:
-                self.handle_chart_req(ctype, parts[2], parts[3])
-            elif len(parts) == 3:
-                arg = parts[2].upper()
-                if arg == "TODAY":
-                    self.handle_chart_req(ctype, "TODAY", "")
-                elif ":" in parts[2]:
-                    self.handle_chart_req(ctype, "TIME", parts[2])
-                elif parts[2].isdigit():
-                    self.handle_chart_req(ctype, "DAYS", parts[2])
-                else:
-                    self.handle_chart_req(ctype, "DATE", parts[2])
-            else:
-                self.handle_chart_req(ctype, "TODAY", "")
-        elif cmd == "MOTOR_CMD" and len(parts) >= 2:
-            st = int(parts[1])
-            mode = parts[2] if len(parts) >= 3 else "MANUAL"
-            src = parts[3] if len(parts) >= 4 else "HMI"
-            self.handle_motor_cmd(st, mode, source=src)
-        elif cmd == "MODE_CMD" and len(parts) >= 2:
-            src = parts[2] if len(parts) >= 3 else "HMI"
-            self.handle_mode_cmd(int(parts[1]), source=src)
-        elif cmd == "SENSOR_LIVE" and len(parts) >= 4:
-            t, a, s = float(parts[1]), float(parts[2]), float(parts[3])
-            motor = int(parts[4]) if len(parts) >= 5 else None
-            auto = int(parts[5]) if len(parts) >= 6 else None
-            face, inserted = self.handle_sensor_live(t, a, s, motor_state=motor, auto_mode=auto, source="TCP")
-            self._reply(peer, json.dumps({
-                "status": "ok",
-                "shm_updated": True,
-                "db_inserted": inserted,
-                "face_state": face,
-            }).encode("utf-8"))
-        elif cmd == "SENSOR_INSERT" and len(parts) >= 4:
-            iso_ts = parts[4] if len(parts) >= 5 else None
-            self.insert_sensor(float(parts[1]), float(parts[2]), float(parts[3]), timestamp_str=iso_ts)
-            self._reply(peer, b"OK")
-        elif cmd == "DB_RESYNC":
-            row = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM sensor_readings").fetchone()
-            self.last_seen_id = int(row[0] or 0)
-            self.last_db_insert_mono = time.monotonic()
-            self._sync_latest_to_shm()
-            self._sync_system_state_to_db("RESYNC")
-            self.notify_hmi("SENSOR_UPD")
-            self._reply(peer, b"OK")
-        elif cmd == "PING":
-            self._reply(peer, b"PONG")
+        # Nối mảng byte vừa nhận vào bộ đệm tích lũy của client
+        buf = self._client_bufs.get(conn, b"") + chunk
+        if len(buf) > 16384:
+            # Bảo vệ chống tràn bộ đệm: dòng lệnh vượt quá 16 KB không có '\n' -> ngắt ngay
+            self._close_client(conn)
+            return
+
+        # Xử lý lần lượt mọi thông điệp hoàn chỉnh (kết thúc bằng '\n') đã tích lũy trong buf
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if line.strip():
+                resp = self.process_message(line.decode("utf-8", errors="replace"))
+                try:
+                    # Trả kết quả JSON theo giao thức 1-dòng-1-phản-hồi để client C đọc bằng fgets/recv
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                except OSError:
+                    self._close_client(conn)
+                    return
+
+        # Giữ lại phần mảnh tin chưa hoàn chỉnh (chưa gặp '\n') cho lượt EVENT_READ tiếp theo
+        self._client_bufs[conn] = buf
 
     def run(self) -> None:
+        """
+        Vòng lặp sự kiện chính (Single-Threaded Multiplexed Event Loop):
+          - Ngủ hiệu suất cao trên `selectors.select(timeout=0.5)` (0% CPU lúc nhàn rỗi).
+          - Định kỳ mỗi 24 giờ gọi `run_maintenance()` dọn bản ghi > 90 ngày + nén WAL.
+          - Định kỳ mỗi 10 giây gửi `WATCHDOG=1` giữ nhịp sống cho systemd watchdog.
+        """
+        self._setup_sockets()
+        assert self.sel is not None
+        # Báo hiệu systemd dịch vụ đã bind socket xong và sẵn sàng phục vụ (Type=notify)
         sd_notify("READY=1")
         print(
-            f"[DB] Ready (Split-SHM): db={self.db_path}, interval={self.db_interval_sec:.0f}s, "
-            f"tcp={self.tcp_host}:{self.tcp_port}, shm={SHM_PATH} ({SHM_TOTAL_SIZE}B), sock={DB_SOCK_PATH}",
+            f"[DB] Ready v2 (Zero-SHM-Write, Zero-2s-Flash-Wear): db={self.db_path}, "
+            f"interval={self.db_interval_sec:.0f}s, retention={self.retention_days}d, "
+            f"sock={self.sock_path}, chart={self.chart_bin_path}",
             flush=True,
         )
+        # Khởi tạo mốc đồng hồ đơn điệu cho nhịp gửi tín hiệu systemd Watchdog (10 giây/lần)
         last_wd = time.monotonic()
-        last_ext_check = last_wd
+
         while g_running:
-            try:
-                data, peer = self.sock.recvfrom(2048)
-                self.process_message(data.decode("utf-8", errors="replace"), peer)
-            except socket.timeout:
-                pass
-            except OSError:
-                if not g_running:
-                    break
+            # Chờ sự kiện socket tối đa 0.5s để vừa phản hồi tức thì, vừa kiểm tra định kỳ cờ g_running & watchdog
+            events = self.sel.select(timeout=0.5)
+            for key, _mask in events:
+                if key.data == "ACCEPT":
+                    self._accept_client()
+                else:
+                    self._read_client(key.fileobj)
 
+            # Kiểm tra chu kỳ bảo trì DB hàng ngày (86,400 giây theo CLOCK_MONOTONIC)
             now = time.monotonic()
-            if (now - last_ext_check) >= 1.0:
-                last_ext_check = now
-                try:
-                    row = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM sensor_readings").fetchone()
-                    max_id = int(row[0] or 0)
-                    if max_id > self.last_seen_id:
-                        self.last_seen_id = max_id
-                        self._sync_latest_to_shm()
-                        self._sync_system_state_to_db("EXT_SQL")
-                        self.notify_hmi("SENSOR_UPD")
-                except sqlite3.Error:
-                    pass
+            if (now - self.last_maintenance_mono) >= MAINTENANCE_PERIOD_SEC:
+                res = self.run_maintenance()
+                print(f"[DB] Daily maintenance: {res}", flush=True)
 
+            # Gửi nhịp tim WATCHDOG=1 mỗi 10 giây (nhỏ hơn nhiều so với WatchdogSec trong unit systemd)
             if (now - last_wd) >= 10.0:
                 sd_notify("WATCHDOG=1")
                 last_wd = now
 
     def close(self) -> None:
+        """Dọn dẹp toàn bộ tài nguyên theo thứ tự an toàn khi tắt dịch vụ (Graceful Shutdown)."""
+        # Báo cho systemd biết tiến trình đang dừng chủ động (không phải treo/crash)
         sd_notify("STOPPING=1")
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-        if os.path.exists(DB_SOCK_PATH):
+        # Đóng toàn bộ các kết nối client đang mở (duyệt trên bản sao list() vì _close_client xóa khóa dict)
+        for c in list(self._client_bufs.keys()):
+            self._close_client(c)
+        # Đóng bộ ghép kênh selectors (giải phóng fd epoll)
+        if self.sel is not None:
+            self.sel.close()
+            self.sel = None
+        # Đóng socket lắng nghe chính
+        if self.server_sock is not None:
             try:
-                os.unlink(DB_SOCK_PATH)
+                self.server_sock.close()
             except OSError:
                 pass
-        self.shm.close()
+            self.server_sock = None
+        # Đóng socket DGRAM đánh thức HMI
+        if self.notify_sock is not None:
+            try:
+                self.notify_sock.close()
+            except OSError:
+                pass
+            self.notify_sock = None
+        # Gỡ bỏ file đường dẫn /run/ce224/db.sock để không để lại socket mồ côi trên tmpfs
+        if self.sock_path and os.path.exists(self.sock_path):
+            try:
+                os.unlink(self.sock_path)
+            except OSError:
+                pass
+        # Đóng kết nối SQLite sạch sẽ (SQLite tự động thực hiện checkpoint cuối nếu là kết nối cuối)
         self.conn.close()
 
 
+# ==============================================================================
+# XỬ LÝ TÍN HIỆU POSIX (GRACEFUL SHUTDOWN) & ĐIỂM VÀO CHƯƠNG TRÌNH (MAIN)
+# ==============================================================================
 def _sig_handler(_signum, _frame) -> None:
+    """
+    Hàm bắt tín hiệu SIGINT (Ctrl+C) và SIGTERM (systemctl stop ce224-db).
+    Chỉ hạ cờ toàn cục `g_running = False` để vòng lặp `selectors.select()` thoát
+    êm ái và thực thi khối `finally: mgr.close()` đóng sạch SQLite WAL & socket.
+    """
     global g_running
     g_running = False
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CE224 SQLite + Shared Memory Manager")
+    """Phân tích tham số CLI, thiết lập bảo mật umask/signal và khởi chạy daemon DatabaseManager."""
+    # Định nghĩa các tham số dòng lệnh dùng trong systemd/ce224-db.service và kiểm thử thủ công
+    parser = argparse.ArgumentParser(description="CE224 v2 SQLite WAL & Atomic Chart Service")
     parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Đường dẫn file SQLite")
     parser.add_argument(
         "--db-interval",
         type=float,
         default=DEFAULT_DB_INTERVAL_SEC,
-        help="Chu kỳ tối thiểu ghi SENSOR_LIVE xuống SQLite (giây, mặc định 300s = 5 phút)",
+        help="Chu kỳ tối thiểu ghi sensor_readings (giây, mặc định 300s = 5 phút)",
     )
-    parser.add_argument("--tcp-ctrl-host", default=DEFAULT_TCP_CTRL_HOST, help="IP tiến trình TCP")
-    parser.add_argument("--tcp-ctrl-port", type=int, default=DEFAULT_TCP_CTRL_PORT, help="Port TCP lệnh")
+    parser.add_argument(
+        "--retention-days",
+        type=int,
+        default=DEFAULT_RETENTION_DAYS,
+        help="Số ngày giữ dữ liệu lịch sử trước khi dọn tự động (mặc định: 90)",
+    )
+    parser.add_argument("--sock", default=DB_SOCK_PATH, help="Unix SOCK_STREAM socket path")
+    parser.add_argument("--hmi-sock", default=HMI_SOCK_PATH, help="Unix DGRAM wakeup HMI socket")
+    parser.add_argument("--chart-bin", default=CHART_BIN_PATH, help="Đường dẫn tmpfs chart.bin")
+    parser.add_argument("--seed", action="store_true", help="Nạp dữ liệu mẫu nếu DB trống")
     args = parser.parse_args()
 
+    # Đăng ký hàm dừng sạch khi người dùng nhấn Ctrl+C hoặc systemd gửi lệnh dừng dịch vụ
     signal.signal(signal.SIGINT, _sig_handler)
     signal.signal(signal.SIGTERM, _sig_handler)
+    # Thiết lập umask 0027 (chặt chẽ): mọi file tạo ra mặc định là 0640 (owner RW, group R, other ---)
+    # và thư mục là 0750 — tăng cường cô lập quyền giữa nhóm ce224 với các user khác trên Linux
+    os.umask(0o027)
 
+    # Khởi tạo đối tượng quản trị DB theo đúng tham số CLI
     mgr = DatabaseManager(
-        args.db,
+        db_path=args.db,
         db_interval_sec=args.db_interval,
-        tcp_host=args.tcp_ctrl_host,
-        tcp_port=args.tcp_ctrl_port,
+        retention_days=args.retention_days,
+        sock_path=args.sock,
+        hmi_sock_path=args.hmi_sock,
+        chart_bin_path=args.chart_bin,
+        seed_if_empty=args.seed,
     )
     try:
+        # Chạy vòng lặp phục vụ sự kiện tới khi nhận tín hiệu dừng
         mgr.run()
     finally:
+        # Luôn đóng socket, xóa db.sock và đóng SQLite dù thoát bình thường hay phát sinh ngoại lệ
         mgr.close()
     return 0
 
 
+# Điểm vào thực thi trực tiếp khi chạy `python3 Database_manager.py` (không chạy khi bị import làm module test)
 if __name__ == "__main__":
     sys.exit(main())

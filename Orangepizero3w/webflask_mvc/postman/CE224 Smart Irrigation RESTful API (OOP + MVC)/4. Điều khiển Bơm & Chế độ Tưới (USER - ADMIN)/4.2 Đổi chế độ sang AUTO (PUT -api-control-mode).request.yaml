@@ -1,0 +1,14 @@
+$kind: http-request
+name: 4.2 Đổi chế độ sang AUTO (PUT /api/control/mode)
+url: "{{base_url}}/api/control/mode"
+method: PUT
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "mode": "AUTO"
+    }
+order: 2000

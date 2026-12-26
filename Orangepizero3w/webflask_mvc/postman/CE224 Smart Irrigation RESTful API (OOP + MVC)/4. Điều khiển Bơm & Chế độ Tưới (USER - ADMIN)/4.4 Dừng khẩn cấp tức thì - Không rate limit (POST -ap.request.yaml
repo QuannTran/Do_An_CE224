@@ -1,0 +1,7 @@
+$kind: http-request
+name: 4.4 Dừng khẩn cấp tức thì - Không rate limit (POST /api/control/emergency-stop)
+url: "{{base_url}}/api/control/emergency-stop"
+method: POST
+headers:
+  Authorization: Bearer {{admin_token}}
+order: 4000

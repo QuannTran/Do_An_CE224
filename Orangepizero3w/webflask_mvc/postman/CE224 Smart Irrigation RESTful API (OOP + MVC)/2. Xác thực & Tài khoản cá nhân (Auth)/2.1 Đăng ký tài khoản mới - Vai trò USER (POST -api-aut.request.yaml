@@ -1,0 +1,16 @@
+$kind: http-request
+name: 2.1 Đăng ký tài khoản mới - Vai trò USER (POST /api/auth/register)
+url: "{{base_url}}/api/auth/register"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "username": "sinhvien01",
+      "password": "MatKhau@123",
+      "full_name": "Nguyễn Văn An",
+      "email": "an.nguyen@uit.edu.vn"
+    }
+order: 1000

@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{base_url}}/api/users/kythuat02"
+method: DELETE
+headers:
+  Authorization: Bearer {{admin_token}}
+order: 6000

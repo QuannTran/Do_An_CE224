@@ -1,0 +1,14 @@
+# Use this workspace to collaborate
+workspace:
+  id: 74dd6271-014d-47f3-83f4-2195288be1e4
+
+localResources:
+  collections:
+    - ../Orangepizero3w/webflask_mvc/postman/CE224 Smart Irrigation RESTful API
+      (OOP + MVC)
+
+# Each entry here maps a local resource to one or more corresponding objects in Postman Cloud
+
+cloudResources:
+  collections:
+    ../Orangepizero3w/webflask_mvc/postman/CE224 Smart Irrigation RESTful API (OOP + MVC): ce224-webflask-mvc-collection-2026

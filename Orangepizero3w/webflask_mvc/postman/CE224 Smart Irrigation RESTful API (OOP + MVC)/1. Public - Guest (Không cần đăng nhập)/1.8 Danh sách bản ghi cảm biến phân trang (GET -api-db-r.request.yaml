@@ -1,0 +1,5 @@
+$kind: http-request
+name: 1.8 Danh sách bản ghi cảm biến phân trang (GET /api/db/readings)
+url: "{{base_url}}/api/db/readings?page=1&pageSize=10&sortOrder=desc"
+method: GET
+order: 8000

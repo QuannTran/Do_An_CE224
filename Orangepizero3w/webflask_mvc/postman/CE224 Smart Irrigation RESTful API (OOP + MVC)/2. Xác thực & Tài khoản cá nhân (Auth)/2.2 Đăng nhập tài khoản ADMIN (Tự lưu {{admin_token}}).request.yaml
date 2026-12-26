@@ -1,0 +1,22 @@
+$kind: http-request
+url: "{{base_url}}/api/auth/login"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "username": "admin",
+      "password": "Admin@123"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP 200 Login Admin', function () { pm.response.to.have.status(200); });
+      const json = pm.response.json();
+      if (json.ok && json.data && json.data.access_token) {
+        pm.collectionVariables.set('admin_token', json.data.access_token);
+      }
+    language: text/javascript
+order: 2000

@@ -1,0 +1,15 @@
+$kind: http-request
+name: 2.5 Đổi mật khẩu tài khoản sinhvien01 (PUT /api/auth/me/password)
+url: "{{base_url}}/api/auth/me/password"
+method: PUT
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{user_token}}
+body:
+  type: text
+  content: |-
+    {
+      "old_password": "User@123",
+      "new_password": "UserNew@456"
+    }
+order: 5000

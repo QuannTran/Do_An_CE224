@@ -1,0 +1,5 @@
+$kind: http-request
+name: 1.5 Biểu đồ số liệu JSON - Tổng hợp 3 kênh (GET /api/charts?metric=all)
+url: "{{base_url}}/api/charts?metric=all&rangeMode=DAYS&days=1"
+method: GET
+order: 5000

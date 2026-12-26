@@ -1,0 +1,7 @@
+$kind: http-request
+name: 4.5 Hủy ghi đè thủ công & khôi phục AUTO (DELETE /api/control/override)
+url: "{{base_url}}/api/control/override"
+method: DELETE
+headers:
+  Authorization: Bearer {{admin_token}}
+order: 5000

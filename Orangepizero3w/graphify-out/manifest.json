@@ -1,0 +1,356 @@
+{
+  "Database_manager.py": {
+    "mtime": 1795963651.843948,
+    "seen": 1796005646.5610113,
+    "ast_hash": "c9cadb435ca125aee23ce1ac95ab1b51",
+    "semantic_hash": "c9cadb435ca125aee23ce1ac95ab1b51"
+  },
+  "deploy/deploy_board.sh": {
+    "mtime": 1796004919.2725554,
+    "seen": 1796005646.5610113,
+    "ast_hash": "93e95e5cf43d92b62b4a8126e2745134",
+    "semantic_hash": "93e95e5cf43d92b62b4a8126e2745134"
+  },
+  "deploy/install_board.sh": {
+    "mtime": 1796004911.9732637,
+    "seen": 1796005646.5610113,
+    "ast_hash": "7f2c12fe579a1384677078c53c9ac186",
+    "semantic_hash": "7f2c12fe579a1384677078c53c9ac186"
+  },
+  "design-system/ce224-smart-irrigation/tokens.css": {
+    "mtime": 1796004298.6720624,
+    "seen": 1796005646.5610113,
+    "ast_hash": "00dfbc0067661733c4ee7973786b2aec",
+    "semantic_hash": "00dfbc0067661733c4ee7973786b2aec"
+  },
+  "hmi_lvgl/inc/btn_irq.h": {
+    "mtime": 1795962876.4817667,
+    "seen": 1796005646.5610113,
+    "ast_hash": "d0d5fe60e78ddba8c9f1044b0562cd23",
+    "semantic_hash": "d0d5fe60e78ddba8c9f1044b0562cd23"
+  },
+  "hmi_lvgl/inc/ce224_ipc.h": {
+    "mtime": 1795963593.9124582,
+    "seen": 1796005646.5610113,
+    "ast_hash": "91889c761d71f580cea03be22139b300",
+    "semantic_hash": "91889c761d71f580cea03be22139b300"
+  },
+  "hmi_lvgl/inc/ili9341_dma.h": {
+    "mtime": 1795962880.2024887,
+    "seen": 1796005646.5610113,
+    "ast_hash": "36769af5e656922d6d7bd95a89499d47",
+    "semantic_hash": "36769af5e656922d6d7bd95a89499d47"
+  },
+  "hmi_lvgl/inc/lv_conf.h": {
+    "mtime": 1795238271.8308597,
+    "seen": 1796005646.5610113,
+    "ast_hash": "e1212afb43070b07f0edb539c2f0373a",
+    "semantic_hash": "e1212afb43070b07f0edb539c2f0373a"
+  },
+  "hmi_lvgl/src/btn_irq.c": {
+    "mtime": 1796001000.99141,
+    "seen": 1796005646.5610113,
+    "ast_hash": "7f87e8dcbf2abc258cfaef5458adf6fc",
+    "semantic_hash": "7f87e8dcbf2abc258cfaef5458adf6fc"
+  },
+  "hmi_lvgl/src/ili9341_dma.c": {
+    "mtime": 1795962937.8122652,
+    "seen": 1796005646.5610113,
+    "ast_hash": "557352e75324ffa4f9a050c101c75168",
+    "semantic_hash": "557352e75324ffa4f9a050c101c75168"
+  },
+  "hmi_lvgl/src/ipc_client.c": {
+    "mtime": 1795962873.3775377,
+    "seen": 1796005646.5610113,
+    "ast_hash": "a154998ac79504a228361eb888ce2530",
+    "semantic_hash": "a154998ac79504a228361eb888ce2530"
+  },
+  "hmi_lvgl/src/main.c": {
+    "mtime": 1795963105.1019888,
+    "seen": 1796005646.5610113,
+    "ast_hash": "3373fb8ededb5c38fb9ad0305dfa9aca",
+    "semantic_hash": "3373fb8ededb5c38fb9ad0305dfa9aca"
+  },
+  "hmi_lvgl/tests/test_shm_layout.c": {
+    "mtime": 1795962442.212903,
+    "seen": 1796005646.5610113,
+    "ast_hash": "44bce9cdbb265b101c500c97bd6413f8",
+    "semantic_hash": "44bce9cdbb265b101c500c97bd6413f8"
+  },
+  "hmi_lvgl/tools/gen_vn_font.c": {
+    "mtime": 1795165765.3727872,
+    "seen": 1796005646.5610113,
+    "ast_hash": "d85d3c38949b5454c572c9f1d434d71e",
+    "semantic_hash": "d85d3c38949b5454c572c9f1d434d71e"
+  },
+  "hmi_lvgl/ui/ui_font_vn_14.c": {
+    "mtime": 1795165783.5474682,
+    "seen": 1796005646.5610113,
+    "ast_hash": "3400d06b8ff82a714e7685c673fbec51",
+    "semantic_hash": "3400d06b8ff82a714e7685c673fbec51"
+  },
+  "hmi_lvgl/ui/ui_font_vn_18.c": {
+    "mtime": 1795165783.6722684,
+    "seen": 1796005646.5610113,
+    "ast_hash": "0bed2565bd90f366e07b05fbe8aa4c85",
+    "semantic_hash": "0bed2565bd90f366e07b05fbe8aa4c85"
+  },
+  "hmi_lvgl/ui/ui_font_vn_22.c": {
+    "mtime": 1795165783.8223853,
+    "seen": 1796005646.5610113,
+    "ast_hash": "66ce069d30232c6b46e819edbb61c40a",
+    "semantic_hash": "66ce069d30232c6b46e819edbb61c40a"
+  },
+  "hmi_lvgl/ui/ui_screens.c": {
+    "mtime": 1795963049.634797,
+    "seen": 1796005646.5610113,
+    "ast_hash": "f029eb218ac6ff325e397b6635559eb2",
+    "semantic_hash": "f029eb218ac6ff325e397b6635559eb2"
+  },
+  "hmi_lvgl/ui/ui_screens.h": {
+    "mtime": 1795170911.244159,
+    "seen": 1796005646.5610113,
+    "ast_hash": "05e86516c2909a0c72aadc485d54621f",
+    "semantic_hash": "05e86516c2909a0c72aadc485d54621f"
+  },
+  "hmi_lvgl/ui/ui_theme.h": {
+    "mtime": 1795165829.8192928,
+    "seen": 1796005646.5610113,
+    "ast_hash": "a091ce7b71aae05911142898e58f0369",
+    "semantic_hash": "a091ce7b71aae05911142898e58f0369"
+  },
+  "ili9341_demo/ili9341.c": {
+    "mtime": 1795151060.1912098,
+    "seen": 1796005646.5610113,
+    "ast_hash": "451ff8ab894685d4d18fa6ce0dd5d404",
+    "semantic_hash": "451ff8ab894685d4d18fa6ce0dd5d404"
+  },
+  "ili9341_demo/ili9341.h": {
+    "mtime": 1795144330.0967264,
+    "seen": 1796005646.5610113,
+    "ast_hash": "19539e29582c0e5f6f00063ecd7f815e",
+    "semantic_hash": "19539e29582c0e5f6f00063ecd7f815e"
+  },
+  "ili9341_demo/main.c": {
+    "mtime": 1795151564.2865229,
+    "seen": 1796005646.5610113,
+    "ast_hash": "b10164850d09f23f1900f77ca4ecf3fa",
+    "semantic_hash": "b10164850d09f23f1900f77ca4ecf3fa"
+  },
+  "manual_verify_after_reboot.py": {
+    "mtime": 1795963608.9509401,
+    "seen": 1796005646.5610113,
+    "ast_hash": "18bb621e09fc7a79f4df5203b54a79fd",
+    "semantic_hash": "18bb621e09fc7a79f4df5203b54a79fd"
+  },
+  "tcp/ce224_hmac.c": {
+    "mtime": 1795963595.6720216,
+    "seen": 1796005646.5610113,
+    "ast_hash": "ae3befe493cdca5f4584cf234cb351e4",
+    "semantic_hash": "ae3befe493cdca5f4584cf234cb351e4"
+  },
+  "tcp/ce224_hmac.h": {
+    "mtime": 1795962527.2853024,
+    "seen": 1796005646.5610113,
+    "ast_hash": "372e62e9de856e642872acdc6a62fbfe",
+    "semantic_hash": "372e62e9de856e642872acdc6a62fbfe"
+  },
+  "tcp/jsmn.h": {
+    "mtime": 1795962525.673427,
+    "seen": 1796005646.5610113,
+    "ast_hash": "a8774ba82440351eece534bfa2b1a4db",
+    "semantic_hash": "a8774ba82440351eece534bfa2b1a4db"
+  },
+  "tcp/sensor_diag.c": {
+    "mtime": 1795962531.517063,
+    "seen": 1796005646.5610113,
+    "ast_hash": "69ee40ae3c444c91e4014fb2158802c6",
+    "semantic_hash": "69ee40ae3c444c91e4014fb2158802c6"
+  },
+  "tcp/sensor_diag.h": {
+    "mtime": 1795962529.6000686,
+    "seen": 1796005646.5610113,
+    "ast_hash": "7e762faec2a84c13b6db771a399afdda",
+    "semantic_hash": "7e762faec2a84c13b6db771a399afdda"
+  },
+  "tcp/server_tcp.c": {
+    "mtime": 1795963627.4269004,
+    "seen": 1796005646.5610113,
+    "ast_hash": "3ff4b9f3e431aeac7643f5a67b5e05e2",
+    "semantic_hash": "3ff4b9f3e431aeac7643f5a67b5e05e2"
+  },
+  "tcp/test_tcp_unit.c": {
+    "mtime": 1795962693.0074985,
+    "seen": 1796005646.5610113,
+    "ast_hash": "0b8f78b10bbcbeac0c9e040ad7f58b86",
+    "semantic_hash": "0b8f78b10bbcbeac0c9e040ad7f58b86"
+  },
+  "test_ce224_hmi.py": {
+    "mtime": 1795963601.3234465,
+    "seen": 1796005646.5610113,
+    "ast_hash": "25f6243035d72ca4621b4f6ea5c976c2",
+    "semantic_hash": "25f6243035d72ca4621b4f6ea5c976c2"
+  },
+  "test_team_integration.py": {
+    "mtime": 1795963605.1513536,
+    "seen": 1796005646.5610113,
+    "ast_hash": "5310758a1fe76fb4993f585ba17debc3",
+    "semantic_hash": "5310758a1fe76fb4993f585ba17debc3"
+  },
+  "web_flask/app.py": {
+    "mtime": 1796005307.7208114,
+    "seen": 1796005646.5610113,
+    "ast_hash": "bcc3289fae3771dcad7be30529d3399d",
+    "semantic_hash": "bcc3289fae3771dcad7be30529d3399d"
+  },
+  "web_flask/config.py": {
+    "mtime": 1796004588.044692,
+    "seen": 1796005646.5610113,
+    "ast_hash": "b5360c10cfa2c936d174c0f4a9e9fee1",
+    "semantic_hash": "b5360c10cfa2c936d174c0f4a9e9fee1"
+  },
+  "web_flask/db_repo.py": {
+    "mtime": 1796004968.0711057,
+    "seen": 1796005646.5610113,
+    "ast_hash": "cff7f4bf666f529bc32b01f06835705c",
+    "semantic_hash": "cff7f4bf666f529bc32b01f06835705c"
+  },
+  "web_flask/ipc_bridge.py": {
+    "mtime": 1796005306.0540154,
+    "seen": 1796005646.5610113,
+    "ast_hash": "cd5b2011a6cf0958a5a8b7622dc5c208",
+    "semantic_hash": "cd5b2011a6cf0958a5a8b7622dc5c208"
+  },
+  "web_flask/run_server.py": {
+    "mtime": 1796004595.4697983,
+    "seen": 1796005646.5610113,
+    "ast_hash": "7c2b9572730fbe4b8c54b69710b0d9ce",
+    "semantic_hash": "7c2b9572730fbe4b8c54b69710b0d9ce"
+  },
+  "web_flask/static/css/app.css": {
+    "mtime": 1796005298.6069653,
+    "seen": 1796005646.5610113,
+    "ast_hash": "127b7fe751f955869b525fe262bab506",
+    "semantic_hash": "127b7fe751f955869b525fe262bab506"
+  },
+  "web_flask/static/css/tokens.css": {
+    "mtime": 1796004758.2799106,
+    "seen": 1796005646.5610113,
+    "ast_hash": "59b7067d41095915566c81646b3dc740",
+    "semantic_hash": "59b7067d41095915566c81646b3dc740"
+  },
+  "web_flask/static/js/api.js": {
+    "mtime": 1796004863.3802116,
+    "seen": 1796005646.5610113,
+    "ast_hash": "9882f8b8e59fb100970d97f3bc5f678a",
+    "semantic_hash": "9882f8b8e59fb100970d97f3bc5f678a"
+  },
+  "web_flask/static/js/app.js": {
+    "mtime": 1796005304.844982,
+    "seen": 1796005646.5610113,
+    "ast_hash": "8bfa044b1f43958bc45aee1558c6bb25",
+    "semantic_hash": "8bfa044b1f43958bc45aee1558c6bb25"
+  },
+  "web_flask/static/js/chart.js": {
+    "mtime": 1796005301.9043555,
+    "seen": 1796005646.5610113,
+    "ast_hash": "f3011c71cf5f21235bdb9bad163f8b98",
+    "semantic_hash": "f3011c71cf5f21235bdb9bad163f8b98"
+  },
+  "web_flask/tests/test_web_flask.py": {
+    "mtime": 1796004438.0866146,
+    "seen": 1796005646.5610113,
+    "ast_hash": "3ace904e1361424adf1f7211eefeb304",
+    "semantic_hash": "3ace904e1361424adf1f7211eefeb304"
+  },
+  "README.md": {
+    "mtime": 1796005384.8565977,
+    "seen": 1796005646.5610113,
+    "ast_hash": "d282eedee8a908e24d1cc03ec1f57fa9",
+    "semantic_hash": "d282eedee8a908e24d1cc03ec1f57fa9"
+  },
+  "SQLite/flow-work.md": {
+    "mtime": 1795963516.7472634,
+    "seen": 1796005646.5610113,
+    "ast_hash": "6dfaafcbf5187d1f64ca10b3ae11e82d",
+    "semantic_hash": "6dfaafcbf5187d1f64ca10b3ae11e82d"
+  },
+  "change_log.md": {
+    "mtime": 1795963455.9403856,
+    "seen": 1796005646.5610113,
+    "ast_hash": "9ffc669e10e12e75812441139de1f238",
+    "semantic_hash": "9ffc669e10e12e75812441139de1f238"
+  },
+  "deploy/flow-work.md": {
+    "mtime": 1795963458.842354,
+    "seen": 1796005646.5610113,
+    "ast_hash": "93db10890e8f370cb2d6edcd6340df34",
+    "semantic_hash": "93db10890e8f370cb2d6edcd6340df34"
+  },
+  "design-system/ce224-smart-irrigation/MASTER.md": {
+    "mtime": 1796004298.6677742,
+    "seen": 1796005646.5610113,
+    "ast_hash": "eea8dd1829699f3f12e894f8358c0536",
+    "semantic_hash": "eea8dd1829699f3f12e894f8358c0536"
+  },
+  "dts/flow-work.md": {
+    "mtime": 1795963460.3243744,
+    "seen": 1796005646.5610113,
+    "ast_hash": "9b8a36de3f10292a1a5d818ac49fa1c9",
+    "semantic_hash": "9b8a36de3f10292a1a5d818ac49fa1c9"
+  },
+  "flow-work.md": {
+    "mtime": 1796005383.218922,
+    "seen": 1796005646.5610113,
+    "ast_hash": "1b1fabd4eeb8680b642968ee95be14a4",
+    "semantic_hash": "1b1fabd4eeb8680b642968ee95be14a4"
+  },
+  "hmi_lvgl/flow-work.md": {
+    "mtime": 1795963511.5942292,
+    "seen": 1796005646.5610113,
+    "ast_hash": "1a33aa257a85dde4f41eae25b50f4d1e",
+    "semantic_hash": "1a33aa257a85dde4f41eae25b50f4d1e"
+  },
+  "ili9341_demo/flow-work.md": {
+    "mtime": 1795963519.933839,
+    "seen": 1796005646.5610113,
+    "ast_hash": "fd9cef9568070cce6f3120abb3c86cbd",
+    "semantic_hash": "fd9cef9568070cce6f3120abb3c86cbd"
+  },
+  "ili9341_demo/ili9431_work.md": {
+    "mtime": 1795151661.190504,
+    "seen": 1796005646.5610113,
+    "ast_hash": "e4ff0ed72a7cd01647c28ea8fccc6895",
+    "semantic_hash": "e4ff0ed72a7cd01647c28ea8fccc6895"
+  },
+  "systemd/flow-work.md": {
+    "mtime": 1795963512.7443192,
+    "seen": 1796005646.5610113,
+    "ast_hash": "72c95bea401163ed482496d7561f5814",
+    "semantic_hash": "72c95bea401163ed482496d7561f5814"
+  },
+  "tcp/flow-work.md": {
+    "mtime": 1795963510.4719079,
+    "seen": 1796005646.5610113,
+    "ast_hash": "00de46ec123691163c81bf973a584924",
+    "semantic_hash": "00de46ec123691163c81bf973a584924"
+  },
+  "web_flask/flow-work.md": {
+    "mtime": 1796005335.360425,
+    "seen": 1796005646.5610113,
+    "ast_hash": "44ab9369095b05305f88ce3e7c73b3f3",
+    "semantic_hash": "44ab9369095b05305f88ce3e7c73b3f3"
+  },
+  "web_flask/requirements.txt": {
+    "mtime": 1796004597.1634495,
+    "seen": 1796005646.5610113,
+    "ast_hash": "03c69027fb0053601b979ff3a824377e",
+    "semantic_hash": "03c69027fb0053601b979ff3a824377e"
+  },
+  "web_flask/templates/index.html": {
+    "mtime": 1796005303.0882392,
+    "seen": 1796005646.5610113,
+    "ast_hash": "0d083ed94bcf879d0a5ffcce26f7433a",
+    "semantic_hash": "0d083ed94bcf879d0a5ffcce26f7433a"
+  }
+}

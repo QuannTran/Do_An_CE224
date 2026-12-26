@@ -1,0 +1,14 @@
+$kind: http-request
+name: 6.4 [ADMIN] SQL Explorer - Truy vấn SELECT hợp lệ (POST /api/db/query)
+url: "{{base_url}}/api/db/query"
+method: POST
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "sql": "SELECT COUNT(*) AS tong_mau, ROUND(AVG(temperature),2) AS nhiet_do_tb, ROUND(AVG(soil_humidity),2) AS am_dat_tb FROM sensor_readings"
+    }
+order: 4000

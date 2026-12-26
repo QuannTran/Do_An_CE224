@@ -1,0 +1,7 @@
+$kind: http-request
+name: 6.1 Tổng quan dung lượng & 2 bảng SQLite (GET /api/db/overview)
+url: "{{base_url}}/api/db/overview"
+method: GET
+headers:
+  Authorization: Bearer {{admin_token}}
+order: 1000

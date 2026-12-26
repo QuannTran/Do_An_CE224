@@ -1,0 +1,6 @@
+$kind: collection
+description: "Bộ sưu tập kiểm thử đầy đủ REST API theo kiến trúc OOP + MVC (Chủ đề 2) cho hệ thống Tưới Cây Thông Minh CE224. Bao gồm: Công khai (Guest), Đăng ký/Đăng nhập/Đổi mật khẩu (Auth), Quản lý tài khoản CRUD GET/POST/PUT/DELETE (Admin), Điều khiển bơm & Dừng khẩn cấp, Phím ảo LCD & chart.bin, Biểu đồ số JSON & Biểu đồ ảnh SVG, Phân trang SQLite WAL, Xuất CSV & SQL Explorer 5 lớp bảo vệ."
+variables:
+  base_url: http://127.0.0.1:5001
+  admin_token: ""
+  user_token: ""

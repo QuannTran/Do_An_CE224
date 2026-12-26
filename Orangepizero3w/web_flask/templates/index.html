@@ -1,0 +1,761 @@
+<!doctype html>
+<!--
+  ============================================================================
+  CE224 Smart Irrigation — Giao Diện Web HMI Chính (Jinja2 Template)
+  File: web_flask/templates/index.html
+  ============================================================================
+  Tổng quan cấu trúc trang:
+    - Biến Jinja2 nhận từ `web_flask/app.py` (route `/`):
+        + `{{ hostname }}`: tên máy chủ Orange Pi Zero 3W hiển thị ở `<title>` và mục Health.
+        + `{{ version }}` : phiên bản ứng dụng hiển thị ở dòng phụ trên Topbar.
+        + `url_for('static', ...)`: tạo URL tĩnh chuẩn cho CSS và JS.
+    - Bố cục gồm 6 khu vực chính:
+        1) Topbar cố định + Thanh tab điều hướng Desktop (`.topbar`, `.desktop-nav`).
+        2) Fail-safe Alert Banner (`#fault-banner`, mặc định `hidden`, bật khi mất ESP32/lỗi cảm biến).
+        3) 4 Tab Panel (`#panel-overview`, `#panel-control`, `#panel-charts`, `#panel-database`)
+           được điều phối ẩn/hiện bởi `switchTab()` trong `app.js` theo thuộc tính `data-tab`.
+        4) Thanh điều hướng đáy màn hình cho điện thoại (`.mobile-nav`, dùng chung `data-tab`).
+        5) Vùng thông báo Toast nổi (`#toast-stack`).
+        6) Tải 3 script JS cuối trang với `defer` theo đúng thứ tự phụ thuộc:
+           `api.js` -> `chart.js` -> `app.js`.
+    - Tuân thủ CSP nghiêm ngặt (`default-src 'self'`, KHÔNG có inline `<script>` hay `onclick`).
+  ============================================================================
+-->
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Tiêu đề tab trình duyệt ghép tên host Orange Pi từ backend Flask -->
+  <title>CE224 Smart Irrigation — Web HMI ({{ hostname }})</title>
+  <!-- Nạp Design Tokens (Lớp 1 & 2) TRƯỚC, rồi mới nạp CSS Component (Lớp 3) -->
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body>
+  <!-- Liên kết nhảy thẳng tới nội dung chính cho người dùng bàn phím/trình đọc màn hình -->
+  <a href="#main-content" class="skip-link">Chuyển tới nội dung chính</a>
+
+  <!-- ========================================================================
+       KHU VỰC 1: TOP BAR & THANH ĐIỀU HƯỚNG TAB DESKTOP
+       Liên kết với `app.js`:
+         - `#esp-status-pill` & `#esp-status-text`: cập nhật trong `renderLiveState()` & `pollLiveOnce()`.
+         - `#topbar-clock`: hiển thị giờ server từ `/api/live`.
+         - `#btn-stream-toggle` & `#stream-toggle-label`: bật/tắt cờ `state.streamPaused`.
+         - `#btn-refresh-now`: gọi làm mới ngay live + dữ liệu tab hiện tại.
+         - `#btn-theme-toggle`: chuyển đổi `data-theme="dark|light"` và lưu `localStorage`.
+       ======================================================================== -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <!-- Cụm thương hiệu & thông tin phiên bản hệ thống -->
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="icon icon-lg" viewBox="0 0 24 24">
+            <path d="M12 2.5C7.5 8 5 11.4 5 14.5a7 7 0 0 0 14 0C19 11.4 16.5 8 12 2.5z"/>
+            <path d="M9.5 15.2a3 3 0 0 0 3 2.3"/>
+          </svg>
+        </span>
+        <div>
+          <h1 class="brand-title">CE224 Smart Irrigation</h1>
+          <p class="brand-sub">Orange Pi Zero 3W · Đồng bộ 2 chiều LCD &amp; ESP32 · v{{ version }}</p>
+        </div>
+      </div>
+
+      <!-- Cụm chỉ báo trạng thái thời gian thực và các nút điều khiển nhanh toàn cục -->
+      <div class="topbar-controls">
+        <!-- Pill trạng thái kết nối ESP32 (`role="status"` cho screen reader tự đọc khi thay đổi) -->
+        <span id="esp-status-pill" class="pill pill-warn" role="status" aria-atomic="true">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span id="esp-status-text">Đang kết nối...</span>
+        </span>
+        <!-- Đồng hồ thời gian máy chủ Orange Pi (định dạng HH:MM:SS, font tabular chống rung) -->
+        <span id="clock-status-pill" class="pill">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+          </svg>
+          <span id="topbar-clock" class="tabular">--:--:--</span>
+        </span>
+        <!-- Nút tạm dừng / bật lại luồng polling live 2 giây -->
+        <button id="btn-stream-toggle" type="button" class="btn btn-sm" aria-pressed="false" aria-label="Tạm dừng cập nhật trực tiếp">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/>
+          </svg>
+          <span id="stream-toggle-label">Đang live</span>
+        </button>
+        <!-- Nút ép tải mới dữ liệu ngay lập tức không cần đợi chu kỳ 2 giây -->
+        <button id="btn-refresh-now" type="button" class="btn btn-sm btn-icon" aria-label="Làm mới dữ liệu ngay">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+          </svg>
+        </button>
+        <!-- Nút chuyển đổi giao diện Tối (Dark Cockpit) / Sáng (Light) -->
+        <button id="btn-theme-toggle" type="button" class="btn btn-sm btn-icon" aria-label="Đổi giao diện Sáng / Tối">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Thanh điều hướng 4 Tab chính trên Desktop (>= 768px); thuộc tính `data-tab` khớp `VALID_TABS` trong `app.js` -->
+    <nav class="desktop-nav" role="tablist" aria-label="Điều hướng chính">
+      <button type="button" class="nav-tab" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview" aria-selected="true">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        Tổng Quan HMI
+      </button>
+      <button type="button" class="nav-tab" role="tab" id="tab-control" data-tab="control" aria-controls="panel-control" aria-selected="false">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+        Điều Khiển &amp; LCD
+      </button>
+      <button type="button" class="nav-tab" role="tab" id="tab-charts" data-tab="charts" aria-controls="panel-charts" aria-selected="false">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+        Biểu Đồ Lịch Sử
+      </button>
+      <button type="button" class="nav-tab" role="tab" id="tab-database" data-tab="database" aria-controls="panel-database" aria-selected="false">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+        Cơ Sở Dữ Liệu SQLite
+      </button>
+    </nav>
+  </header>
+
+  <main id="main-content" class="main-shell">
+    <!-- ======================================================================
+         KHU VỰC 2: BANNER CẢNH BÁO FAIL-SAFE TOÀN HỆ THỐNG
+         Mặc định `hidden`; `renderLiveState()` và `pollLiveOnce()` tự động mở
+         banner này khi mất kết nối ESP32 (>15s), thiếu `live_state.json`, lỗi
+         cảm biến (`sensor_fault`) hoặc mất kết nối Flask API.
+         ====================================================================== -->
+    <div id="fault-banner" class="alert-banner" role="alert" hidden>
+      <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+        <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+      </svg>
+      <div>
+        <h2 id="fault-banner-title" class="alert-title">Cảnh báo hệ thống</h2>
+        <p id="fault-banner-desc" class="alert-desc"></p>
+      </div>
+    </div>
+
+    <!-- ======================================================================
+         TAB 1: TỔNG QUAN HMI (`#panel-overview`)
+         Phản chiếu 1:1 màn hình chính LCD 2.4" (mặt trạng thái cây + 3 KPI)
+         kèm thanh Điều khiển nhanh gọi thẳng `/run/ce224/ctrl.sock`.
+         ====================================================================== -->
+    <section id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="grid-overview">
+        <!-- Cột trái: Widget Khuôn Mặt Cây Trồng (`#face-panel`, `#face-mouth-path`, 4 ô `#ov-*`) -->
+        <article id="face-panel" class="card face-panel">
+          <div class="card-header">
+            <h2 class="card-title">Trạng Thái Cây Trồng</h2>
+            <!-- Mã biểu cảm chữ in hoa (HAPPY / NORMAL / SAD / HOT / FAULT) -->
+            <span id="face-code-pill" class="pill pill-info">NORMAL</span>
+          </div>
+          <!-- SVG khuôn mặt cây: `app.js` thay thuộc tính `d` của `#face-mouth-path` theo bảng `FACE_MOUTHS` -->
+          <svg class="face-svg" viewBox="0 0 100 100" role="img" aria-labelledby="face-svg-title">
+            <title id="face-svg-title">Biểu cảm trạng thái cây trồng đồng bộ với LCD</title>
+            <circle class="face-ring" cx="50" cy="50" r="44"/>
+            <circle class="face-eye" cx="35" cy="39" r="5"/>
+            <circle class="face-eye" cx="65" cy="39" r="5"/>
+            <path id="face-mouth-path" class="face-mouth" d="M 32 64 Q 50 74 68 64"/>
+          </svg>
+          <p id="face-state-label" class="face-state-title">Đang tải dữ liệu...</p>
+          <p id="live-status-text" class="card-subtitle tabular">--</p>
+
+          <!-- Lưới 4 chỉ số vận hành tóm tắt đồng bộ với Tab Điều khiển -->
+          <div class="face-meta-grid">
+            <div class="mini-stat">
+              <span class="mini-stat-label">Chế độ hiện tại</span>
+              <span id="ov-mode-val" class="mini-stat-value">--</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Máy bơm</span>
+              <span id="ov-pump-val" class="mini-stat-value">--</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Gói ESP32 nhận</span>
+              <span id="ov-rx-count" class="mini-stat-value tabular">0</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Cập nhật lúc</span>
+              <span id="ov-last-ts" class="mini-stat-value tabular">--:--:--</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Cột phải: 3 thẻ KPI cảm biến thời gian thực + Thanh điều khiển nhanh -->
+        <div class="control-section">
+          <div class="kpi-grid">
+            <!-- Thẻ KPI 1: Nhiệt độ môi trường (`#kpi-temp-val`, `#kpi-temp-bar`, `#kpi-temp-badge`) -->
+            <article class="card kpi-card kpi-temp">
+              <div class="kpi-head">
+                <span class="kpi-label">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>
+                  </svg>
+                  Nhiệt độ
+                </span>
+                <span id="kpi-temp-badge" class="pill">Ổn định</span>
+              </div>
+              <div class="kpi-value-row">
+                <span id="kpi-temp-val" class="kpi-value tabular">--.-</span>
+                <span class="kpi-unit">°C</span>
+              </div>
+              <progress id="kpi-temp-bar" class="metric-progress" value="0" max="60" aria-label="Mức nhiệt độ"></progress>
+              <div class="kpi-foot">
+                <span>Ngưỡng nóng</span>
+                <span class="tabular">&gt; 35.0°C</span>
+              </div>
+            </article>
+
+            <!-- Thẻ KPI 2: Độ ẩm không khí (`#kpi-air-val`, `#kpi-air-bar`, `#kpi-air-badge`) -->
+            <article class="card kpi-card kpi-air">
+              <div class="kpi-head">
+                <span class="kpi-label">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/>
+                    <path d="M9.6 4.6A2 2 0 1 1 11 8H2"/>
+                    <path d="M12.6 19.4A2 2 0 1 0 14 16H2"/>
+                  </svg>
+                  Độ ẩm không khí
+                </span>
+                <span id="kpi-air-badge" class="pill">Bình thường</span>
+              </div>
+              <div class="kpi-value-row">
+                <span id="kpi-air-val" class="kpi-value tabular">--.-</span>
+                <span class="kpi-unit">% RH</span>
+              </div>
+              <progress id="kpi-air-bar" class="metric-progress" value="0" max="100" aria-label="Mức độ ẩm không khí"></progress>
+              <div class="kpi-foot">
+                <span>Dải cảm biến</span>
+                <span class="tabular">0 – 100%</span>
+              </div>
+            </article>
+
+            <!-- Thẻ KPI 3: Độ ẩm đất (`#kpi-soil-val`, `#kpi-soil-bar`, `#kpi-soil-badge`) -->
+            <article class="card kpi-card kpi-soil">
+              <div class="kpi-head">
+                <span class="kpi-label">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 2.5C7.5 8 5 11.4 5 14.5a7 7 0 0 0 14 0C19 11.4 16.5 8 12 2.5z"/>
+                  </svg>
+                  Độ ẩm đất
+                </span>
+                <span id="kpi-soil-badge" class="pill">Bình thường</span>
+              </div>
+              <div class="kpi-value-row">
+                <span id="kpi-soil-val" class="kpi-value tabular">--.-</span>
+                <span class="kpi-unit">%</span>
+              </div>
+              <progress id="kpi-soil-bar" class="metric-progress" value="0" max="100" aria-label="Mức độ ẩm đất"></progress>
+              <div class="kpi-foot">
+                <span>Khô &lt;30% · Đủ &gt;60%</span>
+                <span class="tabular">0 – 100%</span>
+              </div>
+            </article>
+          </div>
+
+          <!-- Thanh Điều Khiển Nhanh trên Tab Tổng Quan:
+               Tất cả nút mang `data-action` được gắn tự động vào `handleControlClick()` trong `app.js` -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Điều Khiển Nhanh (Trực Tiếp TCP Gateway)</h2>
+                <p class="card-subtitle">Gửi thẳng qua <code>/run/ce224/ctrl.sock</code> — đồng bộ ngay lên LCD 2.4" &amp; ESP32.</p>
+              </div>
+              <!-- Hiển thị độ trễ phản hồi ACK của lệnh IPC gần nhất -->
+              <span id="quick-ipc-latency" class="pill tabular">IPC sẵn sàng</span>
+            </div>
+            <div class="btn-group">
+              <button id="btn-quick-manual" type="button" class="btn" data-action="set-mode" data-auto="0">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>
+                Chế độ THỦ CÔNG
+              </button>
+              <button id="btn-quick-auto" type="button" class="btn" data-action="set-mode" data-auto="1">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+                Chế độ TỰ ĐỘNG (ESP32)
+              </button>
+              <button id="btn-quick-pump-on" type="button" class="btn btn-accent" data-action="set-motor" data-motor="1">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                Bật Máy Bơm
+              </button>
+              <button id="btn-quick-pump-off" type="button" class="btn" data-action="set-motor" data-motor="0">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12"/></svg>
+                Tắt Máy Bơm
+              </button>
+              <button id="btn-quick-estop" type="button" class="btn btn-danger" data-action="estop">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                Dừng Khẩn Cấp
+              </button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         TAB 2: ĐIỀU KHIỂN CHẤP HÀNH & REMOTE LCD ẢO (`#panel-control`)
+         Mặc định `hidden`; khi chuyển vào tab này `switchTab()` tự gọi `loadHealth()`.
+         ====================================================================== -->
+    <section id="panel-control" class="tab-panel" role="tabpanel" aria-labelledby="tab-control" hidden>
+      <div class="grid-two">
+        <!-- Cột trái: Bảng Điều Khiển Chế Độ & Máy Bơm (đồng bộ 2 chiều với Tab Tổng Quan) -->
+        <article class="card control-section">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Bảng Điều Khiển Tưới Cây</h2>
+              <p class="card-subtitle">Tương đương màn hình <em>Tưới Cây</em> trên LCD — ACK trực tiếp &lt; 10 ms.</p>
+            </div>
+            <span id="ctrl-esp-badge" class="pill">ESP32</span>
+          </div>
+
+          <!-- Khối 1: Chọn chế độ MANUAL / AUTO (`data-action="set-mode"`) -->
+          <div class="control-block">
+            <div class="control-block-head">
+              <span class="control-block-label">1. Chọn Chế Độ Hoạt Động</span>
+              <span id="ctrl-mode-pill" class="pill pill-info">THỦ CÔNG</span>
+            </div>
+            <p class="control-help">Khi chọn <strong>TỰ ĐỘNG</strong>, Orange Pi đẩy lệnh sang để ESP32 tự vận hành vòng tưới cục bộ; mọi thay đổi bơm từ ESP32 được phản ánh ngược lên Web và LCD.</p>
+            <div class="btn-row-2">
+              <button id="btn-ctrl-manual" type="button" class="btn" data-action="set-mode" data-auto="0">THỦ CÔNG (MANUAL)</button>
+              <button id="btn-ctrl-auto" type="button" class="btn" data-action="set-mode" data-auto="1">TỰ ĐỘNG (AUTO)</button>
+            </div>
+          </div>
+
+          <!-- Khối 2: Bật/tắt bơm thủ công (`data-action="set-motor"`) & Nút Dừng khẩn cấp (`data-action="estop"`) -->
+          <div class="control-block">
+            <div class="control-block-head">
+              <span class="control-block-label">2. Điều Khiển Bơm Thủ Công</span>
+              <span id="ctrl-pump-pill" class="pill">BƠM: TẮT</span>
+            </div>
+            <p class="control-help">Bật hoặc tắt bơm thủ công sẽ tự động đưa hệ thống về chế độ <strong>MANUAL</strong> để tránh xung đột với vòng tưới tự động. Fail-safe ESP32 tối đa 60 giây/lượt.</p>
+            <div class="btn-row-2">
+              <button id="btn-ctrl-pump-on" type="button" class="btn btn-accent" data-action="set-motor" data-motor="1">TƯỚI: BẬT (ON)</button>
+              <button id="btn-ctrl-pump-off" type="button" class="btn" data-action="set-motor" data-motor="0">TƯỚI: TẮT (OFF)</button>
+            </div>
+            <button id="btn-ctrl-estop" type="button" class="btn btn-danger" data-action="estop">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6"/></svg>
+              DỪNG KHẨN CẤP (TẮT BƠM + MANUAL NGAY LẬP TỨC)
+            </button>
+          </div>
+
+          <!-- Thông số cảm biến tham chiếu và độ trễ ACK ngay tại màn hình điều khiển -->
+          <div class="face-meta-grid">
+            <div class="mini-stat">
+              <span class="mini-stat-label">Nhiệt độ hiện tại</span>
+              <span id="ctrl-temp-val" class="mini-stat-value tabular">--.- °C</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Độ ẩm đất hiện tại</span>
+              <span id="ctrl-soil-val" class="mini-stat-value tabular">--.- %</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Độ trễ ACK gần nhất</span>
+              <span id="ctrl-ack-ms" class="mini-stat-value tabular">-- ms</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Đường truyền điều khiển</span>
+              <span class="mini-stat-value tabular">ctrl.sock (C11)</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Cột phải: Bàn phím LCD ảo 4 nút (`data-hmi-btn`) + Chẩn đoán sức khỏe dịch vụ (`/api/health`) -->
+        <article class="card control-section">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Điều Khiển Từ Xa Màn Hình LCD 2.4"</h2>
+              <p class="card-subtitle">Bơm sự kiện phím vật lý qua <code>/run/ce224/hmi.sock</code> vào <code>ce224_hmi</code>.</p>
+            </div>
+            <span class="pill">4 Phím GPIO</span>
+          </div>
+
+          <!-- Bàn phím ảo 4 nút UP / ESC / OK / DOWN: `app.js` đọc `data-hmi-btn` gửi tới `API.sendHmiButton()` -->
+          <div class="control-block">
+            <p class="control-help">Dùng 4 phím dưới đây để duyệt trực tiếp 10 màn hình trên LCD ILI9341 ngay từ máy tính Windows hoặc điện thoại:</p>
+            <div class="keypad-grid" role="group" aria-label="Bàn phím ảo điều khiển màn hình LCD">
+              <button id="btn-hmi-up" type="button" class="btn keypad-up" data-hmi-btn="UP" aria-label="Phím Lên trên LCD">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+                UP
+              </button>
+              <button id="btn-hmi-esc" type="button" class="btn keypad-esc" data-hmi-btn="ESC" aria-label="Phím Quay lại ESC trên LCD">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                ESC
+              </button>
+              <button id="btn-hmi-ok" type="button" class="btn btn-accent keypad-ok" data-hmi-btn="OK" aria-label="Phím Chọn OK trên LCD">
+                OK
+              </button>
+              <button id="btn-hmi-down" type="button" class="btn keypad-down" data-hmi-btn="DOWN" aria-label="Phím Xuống trên LCD">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                DOWN
+              </button>
+            </div>
+          </div>
+
+          <!-- Khối chẩn đoán sức khỏe 4 thành phần hạ tầng trên Orange Pi Zero 3W (`#health-*`) -->
+          <div class="control-block">
+            <div class="control-block-head">
+              <span class="control-block-label">Sức Khỏe Tiến Trình Hệ Thống</span>
+              <button id="btn-check-health" type="button" class="btn btn-sm">Kiểm tra</button>
+            </div>
+            <div class="face-meta-grid">
+              <div class="mini-stat">
+                <span class="mini-stat-label">ce224-tcp (ctrl.sock)</span>
+                <span id="health-tcp-val" class="mini-stat-value tabular">--</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">SQLite WAL (RO)</span>
+                <span id="health-db-val" class="mini-stat-value tabular">--</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">tmpfs live_state.json</span>
+                <span id="health-live-val" class="mini-stat-value tabular">--</span>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">Host Orange Pi</span>
+                <span id="health-host-val" class="mini-stat-value tabular">{{ hostname }}</span>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         TAB 3: BIỂU ĐỒ LỊCH SỬ CẢM BIẾN (`#panel-charts`)
+         Tải lười ở lần mở đầu tiên (`loadChartData()`), kết xuất SVG qua
+         `chart.js` (`#history-chart-svg`) và đồng bộ ngược lên LCD `chart.bin`.
+         ====================================================================== -->
+    <section id="panel-charts" class="tab-panel" role="tabpanel" aria-labelledby="tab-charts" hidden>
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Biểu Đồ Lịch Sử Cảm Biến</h2>
+            <p id="chart-range-subtitle" class="card-subtitle">Đọc trực tiếp từ SQLite WAL — hỗ trợ lọc theo mốc giờ hôm nay (TIME) hoặc số ngày (DAYS).</p>
+          </div>
+          <!-- Cụm nút phóng to/thu nhỏ/reset zoom SVG và nút Đồng bộ cấu hình xuống LCD -->
+          <div class="btn-group">
+            <button id="btn-chart-zoom-in" type="button" class="btn btn-sm" aria-label="Phóng to biểu đồ">+</button>
+            <button id="btn-chart-zoom-out" type="button" class="btn btn-sm" aria-label="Thu nhỏ biểu đồ">-</button>
+            <button id="btn-chart-zoom-reset" type="button" class="btn btn-sm">Reset Zoom</button>
+            <button id="btn-chart-push-lcd" type="button" class="btn btn-sm btn-info">Đồng bộ lên LCD</button>
+          </div>
+        </div>
+
+        <!-- Thanh chọn đại lượng (`data-chart-metric`) và chế độ thời gian (`data-range-mode`) -->
+        <div class="chart-toolbar">
+          <div class="segmented" role="group" aria-label="Chọn đại lượng biểu đồ">
+            <button type="button" class="btn is-active" data-chart-metric="soil_humidity" aria-pressed="true">Độ ẩm đất (%)</button>
+            <button type="button" class="btn" data-chart-metric="temperature" aria-pressed="false">Nhiệt độ (°C)</button>
+            <button type="button" class="btn" data-chart-metric="air_humidity" aria-pressed="false">Ẩm không khí (%)</button>
+            <button type="button" class="btn" data-chart-metric="all" aria-pressed="false">Tất cả (3 đường)</button>
+          </div>
+
+          <div class="segmented" role="group" aria-label="Chế độ khoảng thời gian">
+            <button type="button" class="btn is-active" data-range-mode="DAYS" aria-pressed="true">Theo số ngày (DAYS)</button>
+            <button type="button" class="btn" data-range-mode="TIME" aria-pressed="false">Hôm nay từ mốc (TIME)</button>
+          </div>
+        </div>
+
+        <!-- Bộ lọc chế độ DAYS (`#chart-days-controls`): nhập số ngày 1 đến 30 hoặc bấm preset nhanh (`data-preset-days`) -->
+        <div class="field-row" id="chart-days-controls">
+          <div class="field">
+            <label for="input-chart-days">Số ngày gần nhất (1–30)</label>
+            <input id="input-chart-days" class="input tabular" type="number" min="1" max="30" value="1">
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-sm" data-preset-days="1">1 ngày</button>
+            <button type="button" class="btn btn-sm" data-preset-days="3">3 ngày</button>
+            <button type="button" class="btn btn-sm" data-preset-days="7">7 ngày</button>
+            <button type="button" class="btn btn-sm" data-preset-days="30">30 ngày</button>
+          </div>
+          <button id="btn-load-chart-days" type="button" class="btn btn-accent">Tải biểu đồ</button>
+        </div>
+
+        <!-- Bộ lọc chế độ TIME (`#chart-time-controls`, mặc định `hidden`): chọn mốc giờ hôm nay hoặc preset (`data-preset-time`) -->
+        <div class="field-row" id="chart-time-controls" hidden>
+          <div class="field">
+            <label for="input-chart-time">Từ mốc giờ hôm nay (HH:MM:SS)</label>
+            <input id="input-chart-time" class="input tabular" type="time" step="1" value="00:00:00">
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-sm" data-preset-time="00:00:00">Từ 00:00</button>
+            <button type="button" class="btn btn-sm" data-preset-time="06:00:00">Từ 06:00</button>
+            <button type="button" class="btn btn-sm" data-preset-time="12:00:00">Từ 12:00</button>
+          </div>
+          <button id="btn-load-chart-time" type="button" class="btn btn-accent">Tải biểu đồ</button>
+        </div>
+
+        <!-- Vùng sân khấu biểu đồ SVG: `tabindex="0"` cho phép focus nhận phím mũi tên/zoom trong `chart.js` -->
+        <div class="chart-stage" id="chart-stage" tabindex="0" aria-label="Biểu đồ đường lịch sử cảm biến, dùng phím mũi tên trái phải để xem từng điểm">
+          <svg id="history-chart-svg" class="chart-svg" viewBox="0 0 880 330" role="img" aria-label="Biểu đồ cảm biến CE224"></svg>
+          <!-- Thanh tooltip cố định dưới biểu đồ cập nhật theo callback `onInspect` của `chart.js` -->
+          <div id="chart-tooltip-bar" class="chart-tooltip-bar tabular">
+            <span id="chart-hover-ts">Di chuột hoặc dùng phím ← / → để soi từng điểm dữ liệu</span>
+            <span id="chart-hover-val">--</span>
+          </div>
+        </div>
+
+        <!-- Chú giải màu & kiểu nét cho 3 đường dữ liệu (Đất nét liền xanh, Nhiệt nét liền cam, Ẩm KK nét đứt xanh lơ) -->
+        <div class="legend-row" id="chart-legend">
+          <span class="legend-item"><span class="legend-swatch swatch-soil"></span>Độ ẩm đất (nét liền)</span>
+          <span class="legend-item"><span class="legend-swatch swatch-temp"></span>Nhiệt độ (nét liền cam)</span>
+          <span class="legend-item"><span class="legend-swatch swatch-air"></span>Ẩm KK (nét đứt xanh)</span>
+        </div>
+
+        <!-- 4 ô thống kê tóm tắt của lát cắt biểu đồ hiện hành (`#stat-last`, `#stat-min`, `#stat-avg`, `#stat-max`) -->
+        <div class="chart-stats-grid" id="chart-stats-grid">
+          <div class="mini-stat"><span class="mini-stat-label">Mới nhất</span><span id="stat-last" class="mini-stat-value tabular">--</span></div>
+          <div class="mini-stat"><span class="mini-stat-label">Thấp nhất</span><span id="stat-min" class="mini-stat-value tabular">--</span></div>
+          <div class="mini-stat"><span class="mini-stat-label">Trung bình</span><span id="stat-avg" class="mini-stat-value tabular">--</span></div>
+          <div class="mini-stat"><span class="mini-stat-label">Cao nhất</span><span id="stat-max" class="mini-stat-value tabular">--</span></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ======================================================================
+         TAB 4: CƠ SỞ DỮ LIỆU SQLITE (`#panel-database`)
+         Tải lười khi mở lần đầu (`loadDbAll()`): gồm thẻ tổng quan + xuất CSV
+         và 3 sub-tab (`sensor_readings`, `watering_log`, `SQL Explorer RO`).
+         ====================================================================== -->
+    <section id="panel-database" class="tab-panel" role="tabpanel" aria-labelledby="tab-database" hidden>
+      <div class="control-section">
+        <!-- Thẻ tổng quan sức khỏe CSDL SQLite WAL & liên kết tải xuống file CSV (có chống CSV Formula Injection ở backend) -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Tổng Quan Cơ Sở Dữ Liệu SQLite WAL</h2>
+              <p class="card-subtitle">Truy cập chỉ đọc an toàn (<code>?mode=ro</code> + <code>PRAGMA query_only=ON</code>), không khóa tiến trình ghi 5 phút/lần.</p>
+            </div>
+            <div class="btn-group">
+              <a id="btn-export-readings" class="btn btn-sm" href="/api/db/export?table=sensor_readings">Xuất CSV Cảm biến</a>
+              <a id="btn-export-watering" class="btn btn-sm" href="/api/db/export?table=watering_log">Xuất CSV Nhật ký tưới</a>
+              <button id="btn-refresh-db" type="button" class="btn btn-sm btn-accent">Làm mới DB</button>
+            </div>
+          </div>
+
+          <!-- 4 chỉ số tổng quan DB (`#db-readings-cnt`, `#db-watering-cnt`, `#db-size-val`, `#db-mode-val`) -->
+          <div class="db-stats-grid">
+            <div class="mini-stat">
+              <span class="mini-stat-label">Bản ghi cảm biến</span>
+              <span id="db-readings-cnt" class="mini-stat-value tabular">--</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Lượt nhật ký tưới</span>
+              <span id="db-watering-cnt" class="mini-stat-value tabular">--</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Dung lượng DB / WAL</span>
+              <span id="db-size-val" class="mini-stat-value tabular">--</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Chế độ &amp; Lưu trữ</span>
+              <span id="db-mode-val" class="mini-stat-value tabular">WAL · 90 ngày</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Khung Sub-tab điều hướng 3 chế độ xem dữ liệu SQLite (`data-db-subtab`) -->
+        <article class="card">
+          <div class="chart-toolbar">
+            <div class="segmented" role="tablist" aria-label="Bảng dữ liệu SQLite">
+              <button type="button" class="btn is-active" role="tab" id="subtab-readings" data-db-subtab="readings" aria-selected="true">sensor_readings</button>
+              <button type="button" class="btn" role="tab" id="subtab-watering" data-db-subtab="watering" aria-selected="false">watering_log</button>
+              <button type="button" class="btn" role="tab" id="subtab-sql" data-db-subtab="sql" aria-selected="false">SQL Explorer (Read-Only)</button>
+            </div>
+          </div>
+
+          <!-- Sub-panel A: Bảng `sensor_readings` kèm bộ lọc ngày/trạng thái cây và phân trang (`loadReadings()`) -->
+          <div id="db-panel-readings">
+            <div class="field-row">
+              <div class="field">
+                <label for="filter-from-date">Từ ngày</label>
+                <input id="filter-from-date" class="input" type="date">
+              </div>
+              <div class="field">
+                <label for="filter-to-date">Đến ngày</label>
+                <input id="filter-to-date" class="input" type="date">
+              </div>
+              <div class="field">
+                <label for="filter-face">Trạng thái cây</label>
+                <select id="filter-face" class="select">
+                  <option value="">Tất cả</option>
+                  <option value="2">Đủ nước (HAPPY)</option>
+                  <option value="1">Bình thường (NORMAL)</option>
+                  <option value="0">Khát nước (SAD)</option>
+                  <option value="3">Nóng (HOT)</option>
+                  <option value="4">Lỗi / Mất kết nối (FAULT)</option>
+                </select>
+              </div>
+              <button id="btn-apply-readings-filter" type="button" class="btn btn-accent">Lọc dữ liệu</button>
+              <button id="btn-clear-readings-filter" type="button" class="btn btn-ghost">Xóa lọc</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Thời gian</th>
+                    <th>Nhiệt độ (°C)</th>
+                    <th>Ẩm KK (%)</th>
+                    <th>Ẩm Đất (%)</th>
+                    <th>Trạng thái</th>
+                  </tr>
+                </thead>
+                <!-- Nội dung `tbody` được dựng hoàn toàn bằng `createElement` + `textContent` trong `loadReadings()` -->
+                <tbody id="tbody-readings">
+                  <tr><td colspan="6" class="empty-state">Đang tải dữ liệu...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="pagination-bar">
+              <span id="readings-page-info" class="tabular">Trang 1 / 1</span>
+              <div class="btn-group">
+                <button id="btn-readings-prev" type="button" class="btn btn-sm">Trang trước</button>
+                <button id="btn-readings-next" type="button" class="btn btn-sm">Trang sau</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-panel B: Bảng `watering_log` kèm bộ lọc Chế độ/Nguồn lệnh và phân trang (`loadWateringLog()`) -->
+          <div id="db-panel-watering" hidden>
+            <div class="field-row">
+              <div class="field">
+                <label for="filter-water-mode">Chế độ</label>
+                <select id="filter-water-mode" class="select">
+                  <option value="">Tất cả</option>
+                  <option value="AUTO">AUTO</option>
+                  <option value="MANUAL">MANUAL</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="filter-water-source">Nguồn điều khiển</label>
+                <select id="filter-water-source" class="select">
+                  <option value="">Tất cả</option>
+                  <option value="WEB">WEB</option>
+                  <option value="HMI">HMI</option>
+                  <option value="TCP">TCP / ESP32</option>
+                  <option value="WEB_ESTOP">WEB_ESTOP</option>
+                </select>
+              </div>
+              <button id="btn-apply-watering-filter" type="button" class="btn btn-accent">Lọc nhật ký</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Bắt đầu</th>
+                    <th>Kết thúc</th>
+                    <th>Thời lượng</th>
+                    <th>Chế độ</th>
+                    <th>Nguồn</th>
+                    <th>Ẩm đất lúc bật (%)</th>
+                  </tr>
+                </thead>
+                <!-- Nội dung `tbody` được dựng an toàn bằng `createElement` + `textContent` trong `loadWateringLog()` -->
+                <tbody id="tbody-watering">
+                  <tr><td colspan="7" class="empty-state">Đang tải nhật ký tưới...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="pagination-bar">
+              <span id="watering-page-info" class="tabular">Trang 1 / 1</span>
+              <div class="btn-group">
+                <button id="btn-watering-prev" type="button" class="btn btn-sm">Trang trước</button>
+                <button id="btn-watering-next" type="button" class="btn btn-sm">Trang sau</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-panel C: Trình truy vấn SQL chỉ đọc an toàn (`runSqlExplorer()`, preset `SQL_PRESETS`, phím tắt Ctrl+Enter) -->
+          <div id="db-panel-sql" hidden>
+            <div class="control-section">
+              <!-- 4 nút điền nhanh câu lệnh SQL mẫu khớp khóa trong `SQL_PRESETS` của `app.js` -->
+              <div class="btn-group" role="group" aria-label="Câu truy vấn SQL mẫu">
+                <button type="button" class="btn btn-sm" data-sql-preset="latest">20 bản ghi gần nhất</button>
+                <button type="button" class="btn btn-sm" data-sql-preset="daily">Thống kê theo ngày</button>
+                <button type="button" class="btn btn-sm" data-sql-preset="watering">Thống kê tưới theo nguồn</button>
+                <button type="button" class="btn btn-sm" data-sql-preset="schema">Cấu trúc bảng (sqlite_master)</button>
+              </div>
+
+              <!-- Ô soạn thảo SQL chỉ đọc (hỗ trợ nhấn Ctrl+Enter hoặc Cmd+Enter để chạy ngay) -->
+              <div class="field">
+                <label for="sql-editor">Câu lệnh SQL chỉ đọc (SELECT / WITH / EXPLAIN / PRAGMA metadata — tối đa 500 dòng)</label>
+                <textarea id="sql-editor" class="textarea" spellcheck="false">SELECT id, timestamp, temperature, air_humidity, soil_humidity, face_state
+FROM sensor_readings
+ORDER BY id DESC
+LIMIT 20;</textarea>
+              </div>
+
+              <!-- Nút thực thi SQL và pill báo số dòng/thời gian thực thi -->
+              <div class="btn-group">
+                <button id="btn-run-sql" type="button" class="btn btn-accent">Chạy truy vấn (Ctrl+Enter)</button>
+                <span id="sql-run-meta" class="pill tabular">Chưa chạy</span>
+              </div>
+
+              <!-- Hộp báo lỗi khi backend chặn câu lệnh ghi/nguy hiểm hoặc báo lỗi cú pháp SQL -->
+              <div id="sql-error-box" class="sql-error-box" role="alert" hidden></div>
+
+              <!-- Bảng kết quả SQL động: cả `#thead-sql` và `#tbody-sql` đều dựng bằng `createElement` + `textContent` -->
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead id="thead-sql"></thead>
+                  <tbody id="tbody-sql">
+                    <tr><td class="empty-state">Chọn mẫu hoặc nhập câu lệnh SELECT rồi nhấn "Chạy truy vấn".</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <!-- ========================================================================
+       KHU VỰC 3: THANH ĐIỀU HƯỚNG ĐÁY MÀN HÌNH CHO DI ĐỘNG (< 768px)
+       Dùng chung class `.nav-tab` và thuộc tính `data-tab` nên được `switchTab()`
+       trong `app.js` tự động đồng bộ `aria-selected` cùng với `.desktop-nav`.
+       ======================================================================== -->
+  <nav class="mobile-nav" role="tablist" aria-label="Điều hướng di động">
+    <button type="button" class="nav-tab" role="tab" data-tab="overview" aria-controls="panel-overview" aria-selected="true">
+      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      Tổng quan
+    </button>
+    <button type="button" class="nav-tab" role="tab" data-tab="control" aria-controls="panel-control" aria-selected="false">
+      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+      Điều khiển
+    </button>
+    <button type="button" class="nav-tab" role="tab" data-tab="charts" aria-controls="panel-charts" aria-selected="false">
+      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+      Biểu đồ
+    </button>
+    <button type="button" class="nav-tab" role="tab" data-tab="database" aria-controls="panel-database" aria-selected="false">
+      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/></svg>
+      SQLite
+    </button>
+  </nav>
+
+  <!-- ========================================================================
+       KHU VỰC 4: VÙNG THÔNG BÁO TOAST PHẢN HỒI THAO TÁC (`showToast()`)
+       Thuộc tính `aria-live="polite"` giúp trình đọc màn hình thông báo kết quả
+       mà không làm gián đoạn câu đang đọc dở.
+       ======================================================================== -->
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
+
+  <!-- ========================================================================
+       KHU VỰC 5: NẠP SCRIPT FRONTEND CUỐI TRANG VỚI `defer`
+       Trình duyệt tải song song không chặn dựng HTML nhưng thực thi ĐÚNG THỨ TỰ:
+         1) `api.js`   -> gắn `window.Ce224Api`
+         2) `chart.js` -> gắn `window.Ce224Chart`
+         3) `app.js`   -> sử dụng cả hai module trên và khởi động `init()`
+       ======================================================================== -->
+  <script src="{{ url_for('static', filename='js/api.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/chart.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+$kind: http-request
+name: 3.5 [PUT] Cập nhật thông tin & nâng quyền tài khoản kythuat02
+url: "{{base_url}}/api/users/kythuat02"
+method: PUT
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "full_name": "Trần Thị Bình (Trưởng ca)",
+      "role": "ADMIN",
+      "is_active": true
+    }
+order: 5000

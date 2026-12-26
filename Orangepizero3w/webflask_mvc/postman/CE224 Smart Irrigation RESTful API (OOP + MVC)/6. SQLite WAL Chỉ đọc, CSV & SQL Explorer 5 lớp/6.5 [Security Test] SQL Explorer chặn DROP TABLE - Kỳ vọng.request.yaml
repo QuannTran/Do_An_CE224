@@ -1,0 +1,14 @@
+$kind: http-request
+name: 6.5 [Security Test] SQL Explorer chặn DROP TABLE -> Kỳ vọng 403 FORBIDDEN_SQL
+url: "{{base_url}}/api/db/query"
+method: POST
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "sql": "DROP TABLE sensor_readings"
+    }
+order: 5000

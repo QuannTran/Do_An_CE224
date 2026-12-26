@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * ============================================================================
+ * FILE: ce224-panel-ili9342.dts
+ * MỤC ĐÍCH: Device Tree Overlay (DTO) khai báo màn hình TFT LCD ILI9342 (320x240)
+ *           chạy qua hệ thống con đồ họa chuẩn kernel Linux DRM/KMS
+ *           (driver `panel-mipi-dbi-spi`, xuất thiết bị `/dev/dri/card0`).
+ * ĐÍCH PHẦN CỨNG (Target):
+ *   - Board : Orange Pi Zero 3W
+ *   - SoC   : Allwinner A733 (họ sun60iw2)
+ *   - Bus   : &spi3 = /soc@3000000/spi@2543000 (SPI3 Chip Select 0)
+ *
+ * LƯU Ý BSP TRUNG THỰC (Stock Kernel vs Custom Kernel):
+ *   - Kernel stock 6.6.98-sun60iw2 đi kèm ảnh hãng Orange Pi đang TẮT tùy chọn
+ *     `CONFIG_DRM_PANEL_MIPI_DBI`. Do đó ở cấu hình mặc định trên board stock,
+ *     ứng dụng `ce224_hmi` vẽ qua userspace `/dev/spidev3.0`.
+ *   - Overlay này dành cho bản Custom Kernel/BSP đã bật:
+ *       + `CONFIG_DRM_PANEL_MIPI_DBI=m` (driver kernel MIPI DBI Type C 4-wire SPI)
+ *       + `CONFIG_DRM_FBDEV_EMULATION=y` (tùy chọn xuất thêm `/dev/fb0` tương thích)
+ *     kèm file firmware chuỗi lệnh khởi tạo thanh ghi ILI9342 đặt tại:
+ *       `/lib/firmware/ce224,ili9342-320x240.bin`
+ *     Khi đó LVGL có thể đẩy khung hình trực tiếp qua DRM/KMS (`/dev/dri/card0`)
+ *     với đường truyền DMA kernel sạch sẽ hơn thay vì userspace `spidev`.
+ *
+ * ÁNH XẠ CHÂN PHẦN CỨNG HEADER 40-PIN:
+ *   - SPI3 CS0 : Pin 24 (chọn chip màn hình, `reg = <0>`)
+ *   - DC (D/C) : Pin 15 = PE11 (<&pio 4 11 0> — Bank PE=4, pin 11, ACTIVE_HIGH)
+ *   - RST      : Pin 22 = PD0  (<&pio 3 0 1>  — Bank PD=3, pin 0,  ACTIVE_LOW)
+ *
+ * BIÊN DỊCH & KIỂM CHỨNG TRÊN CUSTOM BSP:
+ *   - Biên dịch:
+ *       dtc -@ -I dts -O dtb -o ce224-panel-ili9342.dtbo ce224-panel-ili9342.dts
+ *   - Kiểm tra sau khi nạp overlay:
+ *       ls -l /dev/dri/card*
+ *       dmesg | grep -iE "mipi|ili9342|drm"
+ * ============================================================================
+ */
+
+/* Khai báo phiên bản cú pháp Device Tree Source v1 (chuẩn bắt buộc) */
+/dts-v1/;
+
+/* Đánh dấu file là Device Tree Overlay (plugin) để ghép vào DTB gốc lúc khởi động */
+/plugin/;
+
+/* Nút gốc của overlay */
+/ {
+    /* Định danh họ SoC Allwinner A733 (sun60iw2) để kiểm tra tương thích phần cứng */
+    compatible = "allwinner,sun60iw2";
+
+    /* ------------------------------------------------------------------------
+     * FRAGMENT 0: Cấu hình bus SPI3 (&spi3) — nhường CS0 từ spidev sang DRM panel
+     * ------------------------------------------------------------------------ */
+    fragment@0 {
+        /* Tham chiếu tới bộ điều khiển SPI3 có sẵn trong Device Tree gốc của SoC */
+        target = <&spi3>;
+
+        __overlay__ {
+            /* Bật bộ điều khiển SPI3 để kernel khởi tạo clock, DMA và driver SPI */
+            status = "okay";
+
+            /* Quy ước địa chỉ trên bus SPI:
+             * - #address-cells = <1>: mỗi slave dùng 1 số nguyên trong `reg` để chỉ
+             *   số thứ tự chân Chip Select (0 = CS0, 1 = CS1...) */
+            #address-cells = <1>;
+
+            /* - #size-cells = <0>: slave SPI không có vùng nhớ memory-mapped nên = 0 */
+            #size-cells = <0>;
+
+            /* CỰC KỲ QUAN TRỌNG: Vô hiệu hóa node userspace `spidev@0` (vốn chiếm CS0).
+             * Trên một chân Chip Select (CS0) chỉ được phép có DUY NHẤT một driver
+             * bind; nếu không tắt `spidev@0`, kernel sẽ báo xung đột CS0 và từ chối
+             * khởi tạo driver màn hình `panel@0` bên dưới! */
+            spidev@0 {
+                status = "disabled";
+            };
+
+            /* Khai báo thiết bị màn hình TFT ILI9342 gắn vào chân Chip Select 0 (`@0`) */
+            panel@0 {
+                /* Chuỗi compatible 2 lớp theo chuẩn binding của `panel-mipi-dbi-spi`:
+                 * - Lớp 1 `"ce224,ili9342-320x240"`: định danh tên file firmware khởi tạo
+                 *   panel mà driver sẽ tự nạp từ `/lib/firmware/ce224,ili9342-320x240.bin`
+                 * - Lớp 2 `"panel-mipi-dbi-spi"`: chuỗi fallback để kernel gắn đúng
+                 *   driver DRM MIPI-DBI-SPI chuẩn */
+                compatible = "ce224,ili9342-320x240", "panel-mipi-dbi-spi";
+
+                /* Sử dụng chân Chip Select 0 (SPI3_CS0, Pin 24 trên header 40-pin) */
+                reg = <0>;
+
+                /* Tần số xung clock SPI tối đa cho phép: 24 MHz (24.000.000 Hz),
+                 * giúp đẩy khung hình 320x240 RGB565 nhanh và mượt trên dây nối ngắn */
+                spi-max-frequency = <24000000>;
+
+                /* Chân chọn Data/Command (D/C) của màn hình ILI9342:
+                 * - &pio: bộ điều khiển GPIO chính Allwinner
+                 * - 4   : Bank PE (PA=0, PB=1, PC=2, PD=3, PE=4)
+                 * - 11  : Chân số 11 -> PE11 (Pin 15)
+                 * - 0   : Cờ GPIO_ACTIVE_HIGH (LOW = gửi lệnh Command, HIGH = gửi Pixel Data) */
+                dc-gpios = <&pio 4 11 0>;    /* PE11 (Pin 15), GPIO_ACTIVE_HIGH */
+
+                /* Chân Reset phần cứng của màn hình ILI9342:
+                 * - &pio: bộ điều khiển GPIO chính Allwinner
+                 * - 3   : Bank PD (PD=3)
+                 * - 0   : Chân số 0 -> PD0 (Pin 22)
+                 * - 1   : Cờ GPIO_ACTIVE_LOW (kéo xuống 0V để reset màn hình, nhả lên 3.3V để chạy) */
+                reset-gpios = <&pio 3 0 1>;  /* PD0  (Pin 22), GPIO_ACTIVE_LOW */
+
+                /* Kích thước vật lý vùng hiển thị (mm): rộng 49 mm x cao 37 mm (~2.4 inch),
+                 * giúp lớp DRM/KMS và LVGL tính toán chính xác mật độ điểm ảnh (DPI) */
+                width-mm = <49>;
+                height-mm = <37>;
+
+                /* Khối khai báo độ phân giải và tham số timing của màn hình */
+                panel-timing {
+                    /* Độ phân giải hiển thị ngang (320 pixel) và dọc (240 pixel) chế độ ngang */
+                    hactive = <320>;
+                    vactive = <240>;
+
+                    /* Màn hình SPI MIPI-DBI có bộ nhớ GRAM nội bộ tự làm tươi (Command Mode),
+                     * không dùng xung quét đồng bộ HSYNC/VSYNC hay Pixel Clock kiểu RGB/HDMI,
+                     * nên toàn bộ các thông số porch, sync và clock-frequency đặt bằng 0
+                     * theo đúng quy định của binding `panel-mipi-dbi-spi` */
+                    hback-porch = <0>;
+                    vback-porch = <0>;
+                    clock-frequency = <0>;
+                    hfront-porch = <0>;
+                    hsync-len = <0>;
+                    vfront-porch = <0>;
+                    vsync-len = <0>;
+                };
+            };
+        };
+    };
+};

@@ -1,0 +1,7 @@
+$kind: http-request
+name: 6.2 Nhật ký bật/tắt máy bơm kèm duration_sec (GET /api/db/watering-log)
+url: "{{base_url}}/api/db/watering-log?page=1&pageSize=10&sortOrder=desc"
+method: GET
+headers:
+  Authorization: Bearer {{admin_token}}
+order: 2000

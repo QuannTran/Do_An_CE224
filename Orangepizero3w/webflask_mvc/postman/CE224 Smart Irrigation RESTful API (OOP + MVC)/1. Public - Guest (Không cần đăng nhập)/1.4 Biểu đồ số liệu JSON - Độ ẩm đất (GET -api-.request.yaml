@@ -1,0 +1,5 @@
+$kind: http-request
+name: 1.4 Biểu đồ số liệu JSON - Độ ẩm đất (GET /api/charts)
+url: "{{base_url}}/api/charts?metric=soil_humidity&rangeMode=DAYS&days=1&maxPoints=120"
+method: GET
+order: 4000

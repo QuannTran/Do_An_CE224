@@ -1,0 +1,22 @@
+$kind: http-request
+url: "{{base_url}}/api/auth/login"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "username": "operator",
+      "password": "User@123"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('HTTP 200 Login User', function () { pm.response.to.have.status(200); });
+      const json = pm.response.json();
+      if (json.ok && json.data && json.data.access_token) {
+        pm.collectionVariables.set('user_token', json.data.access_token);
+      }
+    language: text/javascript
+order: 3000

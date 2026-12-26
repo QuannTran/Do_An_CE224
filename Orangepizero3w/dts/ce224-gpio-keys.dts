@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * ============================================================================
+ * FILE: ce224-gpio-keys.dts
+ * MỤC ĐÍCH: Device Tree Overlay (DTO) khai báo 4 nút nhấn điều hướng vật lý
+ *           của hệ thống CE224 lên Linux Input Subsystem (/dev/input/eventX).
+ * ĐÍCH PHẦN CỨNG (Target):
+ *   - Board : Orange Pi Zero 3W
+ *   - SoC   : Allwinner A733 (họ sun60iw2)
+ *   - Pinctrl chính: pinctrl@2000000 (nhãn phandle trong DTB gốc là &pio)
+ *
+ * KIẾN TRÚC EMBEDDED LINUX:
+ *   - Thay vì tự vòng lặp polling hoặc bắt GPIO thủ công trên userspace,
+ *     overlay này giao 4 nút nhấn cho driver chuẩn sẵn có trong Linux Kernel
+ *     là `gpio-keys` (drivers/input/keyboard/gpio_keys.c, cần bật
+ *     CONFIG_KEYBOARD_GPIO=y hoặc =m).
+ *   - Ưu điểm của driver kernel `gpio-keys`:
+ *       1. Sử dụng ngắt phần cứng (Hardware IRQ) -> CPU gần như 0% khi không bấm.
+ *       2. Tự chống dội cơ khí (debounce) bằng kernel timer rất ổn định.
+ *       3. Hỗ trợ tự động lặp phím (autorepeat) khi nhấn giữ lâu.
+ *       4. Xuất sự kiện phím chuẩn Linux (`EV_KEY`) qua giao diện `evdev`,
+ *          kết hợp udev rule (99-ce224.rules) tạo đường dẫn cố định
+ *          `/dev/input/ce224-keys` để tiến trình `ce224_hmi` đọc an toàn.
+ *
+ * ÁNH XẠ CHÂN HEADER 40-PIN (Allwinner sun60iw2-pinctrl: PA=0, PB=1, PC=2, PD=3):
+ *   Công thức số GPIO tuyến tính tham khảo: GPIO_NUM = bank * 32 + pin
+ *   - Nút UP   : Pin 32 = PD1 (bank 3, pin 1 -> GPIO 97)  -> KEY_UP    (103)
+ *   - Nút DOWN : Pin 36 = PD2 (bank 3, pin 2 -> GPIO 98)  -> KEY_DOWN  (108)
+ *   - Nút OK   : Pin 33 = PD3 (bank 3, pin 3 -> GPIO 99)  -> KEY_ENTER (28)
+ *   - Nút ESC  : Pin 37 = PD4 (bank 3, pin 4 -> GPIO 100) -> KEY_ESC   (1)
+ *
+ * BIÊN DỊCH & KIỂM CHỨNG TRÊN BOARD:
+ *   - Biên dịch sang nhị phân .dtbo (cờ -@ bắt buộc để giữ bảng __symbols__):
+ *       dtc -@ -I dts -O dtb -o ce224-gpio-keys.dtbo ce224-gpio-keys.dts
+ *   - Sau khi nạp overlay vào bootloader và reboot, kiểm tra bằng:
+ *       ls -l /dev/input/ce224-keys
+ *       evtest /dev/input/ce224-keys
+ *   - Khởi chạy HMI dùng nguồn sự kiện evdev chuẩn:
+ *       ce224_hmi --evdev /dev/input/ce224-keys
+ * ============================================================================
+ */
+
+/* Khai báo phiên bản cú pháp Device Tree Source v1 (bắt buộc ở đầu mọi file .dts) */
+/dts-v1/;
+
+/* Đánh dấu file này là Device Tree Overlay (plugin), cho phép tham chiếu các
+ * phandle ngoài (như &pio) chưa định nghĩa cục bộ để U-Boot/Kernel ghép lúc boot */
+/plugin/;
+
+/* Nút gốc (Root Node) chứa toàn bộ các mảnh ghép (fragment) của overlay */
+/ {
+    /* Định danh họ SoC tương thích (Allwinner A733 / sun60iw2) để bootloader
+     * kiểm tra khớp phần cứng trước khi áp dụng overlay này */
+    compatible = "allwinner,sun60iw2";
+
+    /* ------------------------------------------------------------------------
+     * FRAGMENT 0: Cấu hình Pin Multiplexing (Pinctrl) trên bộ điều khiển &pio
+     * Mục đích: Định nghĩa trạng thái điện (Input + kéo lên nội) cho 4 chân PD1..PD4
+     * ------------------------------------------------------------------------ */
+    fragment@0 {
+        /* Chỉ định node đích trong Device Tree gốc sẽ được ghép thêm nội dung:
+         * &pio là bộ điều khiển chân GPIO chính của SoC Allwinner */
+        target = <&pio>;
+
+        /* Khối __overlay__ chứa các node con hoặc thuộc tính sẽ được chèn vào &pio */
+        __overlay__ {
+            /* Tạo nhóm cấu hình chân:
+             * - `ce224_btn_pins`: nhãn phandle (dùng để fragment@1 tham chiếu lại)
+             * - `ce224-btn-pins`: tên node trong cây Device Tree */
+            ce224_btn_pins: ce224-btn-pins {
+                /* Liệt kê đúng 4 chân vật lý trên SoC dùng cho 4 nút điều hướng */
+                pins = "PD1", "PD2", "PD3", "PD4";
+
+                /* Chọn chức năng pinmux là ngõ vào số GPIO (Input), không dùng
+                 * chức năng ngoại vi khác (UART/SPI/PWM...) trùng trên các chân này */
+                function = "gpio_in";
+
+                /* Bật điện trở kéo lên nội bộ (Internal Pull-Up ~3.3V) trong SoC:
+                 * - Khi thả nút: chân giữ mức HIGH ổn định (tránh nhiễu thả nổi/floating)
+                 * - Khi nhấn nút (nối xuống GND): điện áp kéo xuống mức LOW (0V) */
+                bias-pull-up;
+            };
+        };
+    };
+
+    /* ------------------------------------------------------------------------
+     * FRAGMENT 1: Đăng ký thiết bị bàn phím ảo `gpio-keys` vào node gốc "/"
+     * Mục đích: Liên kết driver kernel `gpio-keys` với 4 chân GPIO và mã phím Linux
+     * ------------------------------------------------------------------------ */
+    fragment@1 {
+        /* Chèn node thiết bị mới trực tiếp dưới node gốc "/" (platform bus) */
+        target-path = "/";
+
+        __overlay__ {
+            /* Khai báo platform device:
+             * - `ce224_keys`: nhãn phandle nội bộ
+             * - `ce224-gpio-keys`: tên thiết bị Input (đồng thời khớp với điều kiện
+             *   ATTRS{name}=="ce224-gpio-keys" trong /etc/udev/rules.d/99-ce224.rules) */
+            ce224_keys: ce224-gpio-keys {
+                /* Chuỗi compatible chuẩn để kernel tự nạp driver `gpio-keys`
+                 * thông qua bảng of_match_table của Linux Input Subsystem */
+                compatible = "gpio-keys";
+
+                /* Đặt tên trạng thái pinctrl là "default" (tự áp dụng khi driver probe) */
+                pinctrl-names = "default";
+
+                /* Gắn trạng thái "default" tới nhóm chân &ce224_btn_pins ở fragment@0
+                 * để kernel tự cấu hình pinmux gpio_in + pull-up trước khi đăng ký IRQ */
+                pinctrl-0 = <&ce224_btn_pins>;
+
+                /* Bật tính năng tự động lặp phím khi người dùng nhấn giữ nút liên tục
+                 * (hữu ích khi cuộn danh sách hoặc tăng/giảm ngưỡng độ ẩm) */
+                autorepeat;
+
+                /* --- Nút 1: Điều hướng LÊN (UP) --- */
+                key-up {
+                    /* Nhãn mô tả dễ đọc, hiển thị trong /proc/interrupts và sysfs */
+                    label = "CE224 UP";
+                    /* Mã phím chuẩn Linux EV_KEY trong <linux/input-event-codes.h>: 103 = KEY_UP */
+                    linux,code = <103>; /* KEY_UP */
+                    /* Mô tả chân GPIO theo định dạng 3-cell của Allwinner (&pio <bank> <pin> <flags>):
+                     * - &pio: bộ điều khiển GPIO chính
+                     * - 3   : Bank PD (PA=0, PB=1, PC=2, PD=3)
+                     * - 1   : Chân số 1 trong bank -> PD1 (Pin 32 trên header 40-pin)
+                     * - 1   : Cờ GPIO_ACTIVE_LOW (0V khi nhấn xuống GND được hiểu là trạng thái "nhấn") */
+                    gpios = <&pio 3 1 1>; /* PD1, GPIO_ACTIVE_LOW */
+                    /* Thời gian chống dội phím (debounce) 20 ms: kernel đợi tín hiệu ổn định
+                     * đủ 20 ms rồi mới phát sự kiện phím lên userspace, loại bỏ nhiễu tiếp điểm */
+                    debounce-interval = <20>;
+                };
+
+                /* --- Nút 2: Điều hướng XUỐNG (DOWN) --- */
+                key-down {
+                    /* Nhãn mô tả của nút DOWN */
+                    label = "CE224 DOWN";
+                    /* Mã phím chuẩn Linux EV_KEY: 108 = KEY_DOWN */
+                    linux,code = <108>; /* KEY_DOWN */
+                    /* Bank 3 (PD), Pin 2 -> PD2 (Pin 36), cực tính tích cực mức thấp (GPIO_ACTIVE_LOW = 1) */
+                    gpios = <&pio 3 2 1>; /* PD2, GPIO_ACTIVE_LOW */
+                    /* Lọc chống dội tiếp điểm cơ khí trong 20 ms */
+                    debounce-interval = <20>;
+                };
+
+                /* --- Nút 3: Xác nhận / Chọn (OK / ENTER) --- */
+                key-ok {
+                    /* Nhãn mô tả của nút OK */
+                    label = "CE224 OK";
+                    /* Mã phím chuẩn Linux EV_KEY: 28 = KEY_ENTER */
+                    linux,code = <28>; /* KEY_ENTER */
+                    /* Bank 3 (PD), Pin 3 -> PD3 (Pin 33), cực tính tích cực mức thấp (GPIO_ACTIVE_LOW = 1) */
+                    gpios = <&pio 3 3 1>; /* PD3, GPIO_ACTIVE_LOW */
+                    /* Lọc chống dội tiếp điểm cơ khí trong 20 ms */
+                    debounce-interval = <20>;
+                };
+
+                /* --- Nút 4: Quay lại / Hủy (ESC) --- */
+                key-esc {
+                    /* Nhãn mô tả của nút ESC */
+                    label = "CE224 ESC";
+                    /* Mã phím chuẩn Linux EV_KEY: 1 = KEY_ESC */
+                    linux,code = <1>; /* KEY_ESC */
+                    /* Bank 3 (PD), Pin 4 -> PD4 (Pin 37), cực tính tích cực mức thấp (GPIO_ACTIVE_LOW = 1) */
+                    gpios = <&pio 3 4 1>; /* PD4, GPIO_ACTIVE_LOW */
+                    /* Lọc chống dội tiếp điểm cơ khí trong 20 ms */
+                    debounce-interval = <20>;
+                };
+            };
+        };
+    };
+};

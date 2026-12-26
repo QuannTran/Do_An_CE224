@@ -1,0 +1,7 @@
+$kind: http-request
+name: 2.4 Xem hồ sơ cá nhân đang đăng nhập (GET /api/auth/me)
+url: "{{base_url}}/api/auth/me"
+method: GET
+headers:
+  Authorization: Bearer {{user_token}}
+order: 4000

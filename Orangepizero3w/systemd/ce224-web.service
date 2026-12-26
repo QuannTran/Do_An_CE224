@@ -1,0 +1,116 @@
+# ==============================================================================
+# FILE: ce224-web.service (cài tại /etc/systemd/system/ce224-web.service)
+# VAI TRÒ: Dịch vụ máy chủ Web HMI cho phép người dùng giám sát và điều khiển
+#          hệ thống tưới CE224 qua trình duyệt (cổng TCP 5000).
+#   - Chạy ứng dụng Flask phía sau máy chủ WSGI production `Waitress` (4 luồng
+#     xử lý đồng thời, an toàn hơn rất nhiều so với Flask development server).
+#   - Gửi lệnh điều khiển bơm trực tiếp sang Gateway TCP qua `/run/ce224/ctrl.sock`.
+#   - Truy vấn biểu đồ lịch sử từ SQLite `/var/lib/ce224/sensor_data.db` ở chế độ
+#     CHỈ ĐỌC được bảo vệ 3 lớp ở tầng ứng dụng.
+#
+# LỆNH QUẢN TRỊ & CHẨN ĐOÁN NHANH TRÊN BOARD:
+#   - Xem trạng thái : sudo systemctl status ce224-web.service
+#   - Xem log trực tiếp: journalctl -u ce224-web.service -f
+#   - Kiểm tra cổng web: ss -tlnp | grep 5000
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# PHẦN [Unit]: Mô tả dịch vụ và thứ tự phụ thuộc mạng + TCP + DB
+# ------------------------------------------------------------------------------
+[Unit]
+# Chuỗi mô tả ngắn hiển thị trong `systemctl status` và log hệ thống
+Description=CE224 v2 Smart Irrigation Flask Web HMI (Waitress WSGI + Direct ctrl.sock + SQLite RO)
+# Chỉ khởi chạy sau khi mạng đã online, Gateway TCP đã mở `ctrl.sock` và DB service
+# đã khởi tạo xong file SQLite WAL
+After=network-online.target ce224-tcp.service ce224-db.service
+# Phụ thuộc mềm vào mạng, TCP và DB: ưu tiên kéo các dịch vụ nền chạy cùng,
+# nhưng giữ giao diện Web vẫn sống nếu 1 dịch vụ nền restart tạm thời
+Wants=network-online.target ce224-tcp.service ce224-db.service
+
+# ------------------------------------------------------------------------------
+# PHẦN [Service]: Cấu hình Waitress WSGI, Watchdog và CIS Sandboxing Hardening
+# ------------------------------------------------------------------------------
+[Service]
+# Service Python gửi `READY=1` qua `sd_notify` ngay khi Waitress lắng nghe xong cổng 5000
+Type=notify
+# Software Watchdog 30 giây: tự động khởi động lại Web server nếu tiến trình treo quá 30s
+WatchdogSec=30
+# Chạy dưới tài khoản hệ thống không đặc quyền `ce224` (không chạy root)
+User=ce224
+# Nhóm chính `ce224` để truy cập socket `/run/ce224` và đọc DB `/var/lib/ce224`
+Group=ce224
+# Mặt nạ tạo file mặc định `0027` (file tối đa 0640, thư mục 0750)
+UMask=0027
+# Tự tạo thư mục runtime trên RAM `/run/ce224` (tmpfs)
+RuntimeDirectory=ce224
+# Quyền truy cập `0750` cho `/run/ce224`
+RuntimeDirectoryMode=0750
+# Giữ nguyên `/run/ce224` khi Web restart, không xóa nhầm socket của các service khác
+RuntimeDirectoryPreserve=yes
+# Nạp biến môi trường tùy chọn từ `/etc/ce224/ce224.env` (dấu `-` = không báo lỗi nếu thiếu file)
+EnvironmentFile=-/etc/ce224/ce224.env
+# Đặt thư mục làm việc hiện tại vào thư mục chứa ứng dụng Web Flask
+WorkingDirectory=/opt/ce224/web_flask
+# Khởi chạy máy chủ Waitress WSGI bằng Python 3:
+#   - `--host 0.0.0.0` : lắng nghe trên mọi giao diện mạng (Wi-Fi/Ethernet LAN)
+#   - `--port 5000`    : cổng HTTP phục vụ giao diện Web HMI
+#   - `--threads 4`    : bể 4 luồng xử lý đồng thời các yêu cầu HTTP/API
+#   - `--db /var/lib/ce224/sensor_data.db`: đường dẫn cơ sở dữ liệu lịch sử (đọc RO)
+ExecStart=/usr/bin/python3 /opt/ce224/web_flask/run_server.py --host 0.0.0.0 --port 5000 --threads 4 --db /var/lib/ce224/sensor_data.db
+# Luôn tự động khởi động lại nếu máy chủ Web gặp sự cố
+Restart=always
+# Chờ 2 giây trước khi khởi động lại để giải phóng cổng TCP 5000 sạch sẽ
+RestartSec=2
+# Chuyển stdout vào `systemd-journald`
+StandardOutput=journal
+# Chuyển stderr vào `systemd-journald`
+StandardError=journal
+
+# CIS Linux Benchmark / Systemd Sandboxing Hardening
+# Note: /var/lib/ce224 needs RW for SQLite WAL -shm mmap; app enforces ?mode=ro + PRAGMA query_only=ON + authorizer
+# GIẢI THÍCH KỸ THUẬT RẤT QUAN TRỌNG VỀ SQLITE WAL & QUYỀN ReadWritePaths:
+#   - Dù Web HMI chỉ ĐỌC cơ sở dữ liệu, SQLite ở chế độ WAL (Write-Ahead Logging)
+#     bắt buộc tiến trình đọc phải ánh xạ bộ nhớ chia sẻ (`mmap` chế độ đọc-ghi)
+#     lên file chỉ mục `sensor_data.db-shm` nằm trong `/var/lib/ce224` để phối hợp
+#     khóa snapshot với tiến trình ghi `ce224-db`. Nếu gắn `/var/lib/ce224` là
+#     Read-Only, SQLite sẽ báo lỗi `SQLITE_READONLY` / không mở được DB!
+#   - Do đó ở tầng filesystem cần mở `ReadWritePaths` cho `/var/lib/ce224`, còn
+#     việc cấm tuyệt đối sửa dữ liệu được cưỡng chế 3 lớp ngay trong ứng dụng Python:
+#       1) Mở SQLite URI với tham số `?mode=ro`
+#       2) Bật `PRAGMA query_only=ON`
+#       3) Gắn callback `set_authorizer` chặn mọi lệnh INSERT/UPDATE/DELETE/DDL
+# Cấm tiến trình nâng đặc quyền qua SUID/SGID hoặc file capabilities
+NoNewPrivileges=yes
+# Gắn toàn bộ cây thư mục gốc `/` ở chế độ chỉ đọc (Read-Only), trừ ReadWritePaths=
+ProtectSystem=strict
+# Ẩn hoàn toàn `/home`, `/root`, `/run/user` (rất quan trọng cho dịch vụ mở cổng mạng!)
+ProtectHome=yes
+# Cô lập `/tmp` và `/var/tmp` riêng cho tiến trình Web
+PrivateTmp=yes
+# Đặt `/proc/sys` và `/sys` thành chỉ đọc, chặn thay đổi tham số kernel
+ProtectKernelTunables=yes
+# Cấm nạp hoặc gỡ kernel module
+ProtectKernelModules=yes
+# Đặt `/sys/fs/cgroup` thành chỉ đọc, ngăn vượt giới hạn cgroup
+ProtectControlGroups=yes
+# Cấm tạo file có bit SUID/SGID
+RestrictSUIDSGID=yes
+# Khóa execution domain (`personality()`) về kiến trúc gốc
+LockPersonality=yes
+# Bảo vệ mã nguồn Web (`/opt/ce224`) ở chế độ chỉ đọc, ngăn kẻ tấn công sửa template/code
+ReadOnlyPaths=/opt/ce224
+# Mở quyền ghi đúng 2 thư mục tối thiểu:
+#   - `/run/ce224`    : kết nối/trao đổi qua Unix socket (`ctrl.sock`, `db.sock`)
+#   - `/var/lib/ce224`: bắt buộc cho thao tác mmap file `-shm` của SQLite WAL như giải thích trên
+ReadWritePaths=/run/ce224 /var/lib/ce224
+# Giới hạn cứng RAM tối đa 128 MB (cao hơn 3 service C/daemon vì Python + Flask + 4 thread Waitress)
+MemoryMax=128M
+# Giới hạn định mức CPU tối đa 60% của 1 nhân CPU để Web không làm giật HMI/TCP khi nhiều người xem
+CPUQuota=60%
+
+# ------------------------------------------------------------------------------
+# PHẦN [Install]: Tự động chạy Web HMI khi khởi động board
+# ------------------------------------------------------------------------------
+[Install]
+# Tự động khởi chạy khi hệ thống đạt mức multi-user lúc boot
+WantedBy=multi-user.target

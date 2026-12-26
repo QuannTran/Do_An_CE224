@@ -1,0 +1,7 @@
+$kind: http-request
+name: 2.6 Đăng xuất & thu hồi Token (POST /api/auth/logout)
+url: "{{base_url}}/api/auth/logout"
+method: POST
+headers:
+  Authorization: Bearer {{user_token}}
+order: 6000

@@ -1,0 +1,54 @@
+# ==============================================================================
+# FILE: /etc/udev/rules.d/99-ce224.rules
+# MỤC ĐÍCH: Quy tắc udev cấp quyền truy cập phần cứng tối thiểu (SPI LCD, GPIO,
+#           nút nhấn Input Event) cho nhóm hệ thống không đặc quyền `ce224`,
+#           giúp `ce224-hmi.service` chạy an toàn mà KHÔNG cần quyền `root`.
+#
+# CÁCH UDEV HOẠT ĐỘNG CHO NGƯỜI MỚI HỌC EMBEDDED LINUX:
+#   - Khi Linux Kernel phát hiện thiết bị phần cứng lúc boot (hoặc khi chạy lệnh
+#     `udevadm trigger`), daemon `systemd-udevd` sẽ duyệt các file `.rules` theo
+#     thứ tự tên file tăng dần. Tiền tố `99-` giúp quy tắc CE224 chạy sau cùng,
+#     ghi đè được các quy tắc mặc định (50-..80-) của hệ điều hành.
+#   - Toán tử trong udev:
+#       + `==` : điều kiện SO KHỚP (nếu đúng tất cả các điều kiện thì thực thi vế sau)
+#       + `=`  : GÁN đè giá trị (ví dụ đổi nhóm sở hữu `GROUP`, đổi quyền `MODE`)
+#       + `+=` : THÊM giá trị vào danh sách (ví dụ tạo thêm đường dẫn `SYMLINK`)
+#   - LƯU Ý CÚ PHÁP: Trong file udev `.rules`, comment `#` BẮT BUỘC nằm trên dòng
+#     riêng, tuyệt đối không viết `#` ở cuối dòng quy tắc!
+#
+# ÁP DỤNG & KIỂM CHỨNG TRÊN BOARD:
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=spidev --subsystem-match=gpio --subsystem-match=input
+#   ls -l /dev/spidev3.0 /dev/gpiochip0 /dev/gpiochip1 /dev/input/ce224-keys
+# ==============================================================================
+
+# /etc/udev/rules.d/99-ce224.rules
+# Cấp quyền thiết bị phần cứng cho nhóm không đặc quyền ce224 (không chạy service bằng root)
+
+# Quy tắc 1 — Màn hình TFT LCD ILI9342 trên bus SPI3 Chip Select 0 (`/dev/spidev3.0`):
+#   - Khớp đúng subsystem `spidev` và tên node kernel `spidev3.0`
+#   - Gán nhóm sở hữu `ce224` với quyền `0660` (rw-rw----): root & nhóm ce224 được
+#     mở đọc/ghi truyền dữ liệu `ioctl` SPI; người dùng khác bị từ chối hoàn toàn
+SUBSYSTEM=="spidev", KERNEL=="spidev3.0", GROUP="ce224", MODE="0660"
+
+# Quy tắc 2 — Bộ điều khiển GPIO chính của SoC Allwinner (`/dev/gpiochip0`):
+#   - Quản lý các chân GPIO trên Header 40-pin (chân DC, RST của màn hình LCD và
+#     4 chân nút nhấn dự phòng khi đọc bằng `libgpiod`)
+#   - Gán nhóm `ce224`, quyền `0660` (đọc/ghi) cho tiến trình HMI không đặc quyền
+SUBSYSTEM=="gpio", KERNEL=="gpiochip0", GROUP="ce224", MODE="0660"
+
+# Quy tắc 3 — Bộ điều khiển GPIO phụ của SoC Allwinner (`/dev/gpiochip1`, R_PIO):
+#   - Cấp nhóm `ce224`, quyền `0660` để thư viện `libgpiod` quét/truy cập đầy đủ
+#     các bank GPIO trên board mà không gặp lỗi từ chối quyền (`EACCES`)
+SUBSYSTEM=="gpio", KERNEL=="gpiochip1", GROUP="ce224", MODE="0660"
+
+# Quy tắc 4 — Thiết bị 4 nút nhấn điều hướng từ Device Tree Overlay `ce224-gpio-keys.dts`:
+#   - `SUBSYSTEM=="input", KERNEL=="event*"`: khớp mọi thiết bị sự kiện input `/dev/input/eventX`
+#   - `ATTRS{name}=="ce224-gpio-keys"`: đối chiếu thuộc tính `name` của thiết bị cha
+#     trong sysfs khớp chính xác tên node đã khai báo trong `ce224-gpio-keys.dts`
+#   - `GROUP="ce224", MODE="0640"` (rw-r-----): nhóm `ce224` CHỈ ĐƯỢC ĐỌC sự kiện nhấn nút
+#     (không cấp quyền ghi tránh giả lập/bơm phím), khớp với `DeviceAllow=char-input r`
+#   - `SYMLINK+="input/ce224-keys"`: tự động tạo liên kết mềm cố định `/dev/input/ce224-keys`
+#     trỏ tới `/dev/input/eventX` thực tế — cực kỳ quan trọng vì số `X` của `eventX`
+#     có thể thay đổi giữa các lần reboot nếu cắm thêm bàn phím USB hoặc thiết bị HDMI CEC!
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="ce224-gpio-keys", GROUP="ce224", MODE="0640", SYMLINK+="input/ce224-keys"

@@ -1,0 +1,5 @@
+$kind: http-request
+name: 1.6 Biểu đồ DẠNG ẢNH SVG từ SQLite (GET /api/charts/image)
+url: "{{base_url}}/api/charts/image?source=db&metric=soil_humidity&rangeMode=DAYS&days=1"
+method: GET
+order: 6000

@@ -1,0 +1,5 @@
+$kind: http-request
+name: 1.3 Đọc số liệu cảm biến thời gian thực 2s (GET /api/live)
+url: "{{base_url}}/api/live"
+method: GET
+order: 3000

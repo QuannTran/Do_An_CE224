@@ -1,0 +1,18 @@
+$kind: http-request
+name: 3.3 [POST] Admin tạo tài khoản kỹ thuật viên (HTTP 201)
+url: "{{base_url}}/api/users"
+method: POST
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "username": "kythuat02",
+      "password": "KyThuat@123",
+      "full_name": "Trần Thị Bình",
+      "role": "USER",
+      "email": "binh.tran@ce224.local"
+    }
+order: 3000

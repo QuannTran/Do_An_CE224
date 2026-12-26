@@ -1,0 +1,5 @@
+$kind: http-request
+name: 1.2 Kiểm tra sức khỏe hệ thống (GET /api/health)
+url: "{{base_url}}/api/health"
+method: GET
+order: 2000

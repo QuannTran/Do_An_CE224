@@ -1,0 +1,205 @@
+/*
+ * ============================================================================
+ * CE224 Smart Irrigation — Hệ Thống Design Token 3 Lớp (Three-Layer Design Tokens)
+ * File: web_flask/static/css/tokens.css
+ * ============================================================================
+ * Kiến trúc Token 3 lớp:
+ *   - LỚP 1 — PRIMITIVES (Token nguyên thủy trong `:root`):
+ *       Bảng màu thô (Slate trung tính, Emerald, Cyan, Orange, Amber, Red) được
+ *       đồng bộ 1:1 với bảng màu màn hình LCD LVGL (`hmi_lvgl/ui/ui_theme.h`).
+ *       Lớp này chỉ đặt tên theo sắc độ, không gắn ngữ cảnh sử dụng.
+ *   - LỚP 2 — SEMANTIC TOKENS (Token ngữ nghĩa trong `:root` và `[data-theme="light"]`):
+ *       Ánh xạ token nguyên thủy sang vai trò giao diện cụ thể (`--color-background`,
+ *       `--color-card`, `--color-accent`, `--color-destructive`, `--telemetry-*`,
+ *       bóng đổ, kính mờ glassmorphism, font offline-first, thang khoảng cách, bo góc,
+ *       chuyển động, kích thước bố cục).
+ *   - LỚP 3 — COMPONENT STYLES (nằm trong `app.css`):
+ *       Mọi component trong `app.css` chỉ tiêu thụ Token Lớp 2 (KHÔNG dùng mã hex thô),
+ *       nhờ đó chỉ cần đổi thuộc tính `data-theme="light"` trên thẻ `<html>` là toàn bộ
+ *       giao diện chuyển sang chế độ Sáng ngay lập tức mà không cần sửa CSS component.
+ *
+ * Lưu ý bắt buộc: file này PHẢI được nạp TRƯỚC `app.css` trong `index.html`.
+ * ============================================================================
+ */
+
+/* Định nghĩa bảng màu mặc định của hệ thống: giao diện Tối buồng lái (Dark Cockpit) */
+:root {
+  /* ========================================================================
+   * LỚP 1: PRIMITIVES — BẢNG MÀU THÔ NGUYÊN THỦY
+   * ======================================================================== */
+
+  /* Thang màu trung tính Slate (từ xanh đen rất đậm 950 đến trắng lạnh 50) */
+  --slate-950: #090e1a;
+  --slate-900: #0f172a;
+  --slate-850: #151e32;
+  --slate-800: #1b2336;
+  --slate-750: #272f42;
+  --slate-700: #334155;
+  --slate-600: #475569;
+  --slate-500: #64748b;
+  --slate-400: #94a3b8;
+  --slate-300: #cbd5e1;
+  --slate-200: #e2e8f0;
+  --slate-100: #f1f5f9;
+  --slate-50: #f8fafc;
+
+  /* Nhóm màu xanh ngọc lục bảo (Emerald) — đại diện trạng thái tốt, đủ nước, độ ẩm đất */
+  --emerald-600: #15803d;
+  --emerald-500: #22c55e;
+  --emerald-400: #4ade80;
+  --emerald-950: #052e16;
+
+  /* Nhóm màu xanh dương lơ (Cyan) — đại diện thông tin, chế độ AUTO, độ ẩm không khí */
+  --cyan-700: #0e7490;
+  --cyan-600: #0284c7;
+  --cyan-500: #06b6d4;
+  --cyan-400: #38bdf8;
+  --cyan-950: #082f49;
+
+  /* Nhóm màu nóng (Orange / Amber / Red) — đại diện nhiệt độ, cảnh báo, lỗi & nút Dừng khẩn cấp */
+  --orange-700: #c2410c;
+  --orange-400: #fb923c;
+  --amber-600: #a16207;
+  --amber-400: #facc15;
+  --red-600: #dc2626;
+  --red-500: #ef4444;
+  --red-400: #f87171;
+  --red-950: #450a0a;
+
+  /* ========================================================================
+   * LỚP 2: SEMANTIC TOKENS — CHẾ ĐỘ TỐI MẶC ĐỊNH (DEFAULT DARK COCKPIT)
+   * ======================================================================== */
+
+  /* Các tầng bề mặt nền (Surface hierarchy) tạo chiều sâu giữa nền trang, khối phụ và thẻ Card */
+  --color-background: var(--slate-900);     /* Nền chính toàn trang */
+  --color-surface-subtle: var(--slate-850); /* Nền khối con bên trong card (mini-stat, ô input, vùng chart) */
+  --color-card: var(--slate-800);           /* Nền thẻ `.card` chính */
+  --color-card-elevated: #202a40;           /* Nền nổi nhẹ khi hover nút bấm */
+  --color-muted: var(--slate-750);          /* Nền nút thường, pill mặc định, rãnh thanh progress */
+  --color-border: #334155;                  /* Viền phân tách tiêu chuẩn */
+  --color-border-strong: #475569;           /* Viền đậm hơn cho input/nút có tương tác */
+
+  /* Màu chữ và nút chính/phụ */
+  --color-foreground: var(--slate-50);      /* Màu chữ chính độ tương phản cao trên nền tối */
+  --color-muted-foreground: #a5b4cc;        /* Màu chữ phụ (nhãn, chú thích, trục biểu đồ) */
+  --color-primary: #1e293b;                 /* Màu nền chủ đạo (primary) */
+  --color-on-primary: #ffffff;              /* Màu chữ đặt trên nền primary */
+  --color-secondary: var(--slate-700);      /* Màu nền thứ cấp */
+  --color-on-secondary: #ffffff;            /* Màu chữ đặt trên nền secondary */
+
+  /* Màu nhấn hành động tích cực (Accent — Bật bơm, trạng thái OK, tab đang chọn) */
+  --color-accent: var(--emerald-500);
+  --color-on-accent: #052e16;               /* Chữ xanh đậm trên nền xanh sáng để đạt chuẩn tương phản WCAG */
+  --color-accent-soft: rgba(34, 197, 94, 0.14); /* Nền trong suốt nhẹ cho pill/badge OK */
+
+  /* Bộ màu ngữ nghĩa phản hồi trạng thái hệ thống (Info / Warn / Destructive / Focus Ring) */
+  --color-info: var(--cyan-400);
+  --color-info-soft: rgba(56, 189, 248, 0.14);
+  --color-warn: var(--amber-400);
+  --color-warn-soft: rgba(250, 204, 21, 0.14);
+  --color-destructive: var(--red-500);      /* Dùng cho Dừng khẩn cấp (E-STOP), lỗi kết nối, ngưỡng khô */
+  --color-on-destructive: #ffffff;
+  --color-destructive-soft: rgba(239, 68, 68, 0.16);
+  --color-ring: var(--cyan-400);            /* Viền sáng `:focus-visible` hỗ trợ điều hướng bàn phím */
+
+  /* Token màu riêng cho 3 kênh cảm biến telemetry — đồng bộ 1:1 với LCD `hmi_lvgl/ui/ui_theme.h` */
+  --telemetry-temp: var(--orange-400);                /* Nhiệt độ: Cam */
+  --telemetry-temp-soft: rgba(251, 146, 60, 0.15);    /* Vùng tô nền biểu đồ nhiệt độ */
+  --telemetry-air: var(--cyan-400);                   /* Độ ẩm không khí: Xanh lơ */
+  --telemetry-air-soft: rgba(56, 189, 248, 0.15);     /* Vùng tô nền biểu đồ ẩm không khí */
+  --telemetry-soil: var(--emerald-400);               /* Độ ẩm đất: Xanh lá */
+  --telemetry-soil-soft: rgba(74, 222, 128, 0.15);    /* Vùng tô nền biểu đồ độ ẩm đất */
+
+  /* Hiệu ứng kính mờ (Glassmorphism cho Topbar & Mobile Nav) và 3 mức bóng đổ nổi khối */
+  --glass-bg: rgba(27, 35, 54, 0.84);
+  --glass-border: rgba(148, 163, 184, 0.22);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 14px 32px rgba(0, 0, 0, 0.36);
+
+  /* Hệ phông chữ hình học ưu tiên offline (Offline-first system font stack, không tải Google Fonts từ Internet) */
+  --font-heading: "Plus Jakarta Sans", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  --font-body: "Plus Jakarta Sans", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  /* Phông chữ đơn cách (Monospace) cho số liệu telemetry, đồng hồ, bảng SQLite và trình soạn SQL */
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Thang khoảng cách (Spacing Scale) theo bội số 0.25rem (4px) — mật độ HMI 7/10 */
+  --space-1: 0.25rem; /* 4px */
+  --space-2: 0.5rem;  /* 8px */
+  --space-3: 0.75rem; /* 12px */
+  --space-4: 1rem;    /* 16px */
+  --space-5: 1.25rem; /* 20px */
+  --space-6: 1.5rem;  /* 24px */
+  --space-8: 2rem;    /* 32px */
+
+  /* Thang bán kính bo góc (Border Radii) */
+  --radius-sm: 6px;     /* Tooltip bar, skip-link */
+  --radius-md: 10px;    /* Nút bấm, input, mini-stat, banner, bảng */
+  --radius-lg: 14px;    /* Thẻ `.card` lớn */
+  --radius-pill: 9999px;/* Bo tròn hoàn toàn cho huy hiệu `.pill` và thanh tiến trình */
+
+  /* Thời lượng và đường cong gia tốc chuyển động (Motion tokens) */
+  --dur-fast: 150ms;                            /* Hiệu ứng hover/focus tức thì */
+  --dur-base: 220ms;                            /* Chuyển màu khuôn mặt cây SVG */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);   /* Đường cong giảm tốc mượt mà */
+
+  /* Kích thước khung bố cục cố định toàn cục (Layout tokens) */
+  --header-height: 64px;     /* Chiều cao tối thiểu thanh Topbar dính đầu trang */
+  --mobile-nav-height: 64px; /* Chiều cao thanh Bottom Nav cố định trên màn hình di động (<768px) */
+  --container-max: 1280px;   /* Bề rộng tối đa nội dung trên màn hình rộng (desktop 1440px+) */
+}
+
+/* ============================================================================
+ * CHẾ ĐỘ GIAO DIỆN SÁNG (LIGHT THEME)
+ * Kích hoạt khi `app.js` đặt `<html data-theme="light">`.
+ * Chỉ ghi đè các Token Lớp 2 (Semantic) bằng cặp màu đã kiểm định độ tương phản
+ * WCAG 2.1 AA >= 4.5:1 trên nền sáng (hữu ích khi vận hành ngoài trời nắng).
+ * ============================================================================ */
+[data-theme="light"] {
+  /* Tầng bề mặt sáng: nền xám lạnh nhẹ giúp thẻ trắng `#ffffff` nổi rõ */
+  --color-background: #f1f5f9;
+  --color-surface-subtle: #e2e8f0;
+  --color-card: #ffffff;
+  --color-card-elevated: #f8fafc;
+  --color-muted: #e2e8f0;
+  --color-border: #cbd5e1;
+  --color-border-strong: #94a3b8;
+
+  /* Màu chữ tối trên nền sáng */
+  --color-foreground: #0f172a;
+  --color-muted-foreground: #475569;
+  --color-primary: #0f172a;
+  --color-on-primary: #ffffff;
+  --color-secondary: #e2e8f0;
+  --color-on-secondary: #0f172a;
+
+  /* Màu nhấn Accent đậm hơn (`#15803d`) để chữ trắng phía trên đạt tương phản AA */
+  --color-accent: #15803d;
+  --color-on-accent: #ffffff;
+  --color-accent-soft: rgba(21, 128, 61, 0.12);
+
+  /* Nhóm màu phản hồi đậm hơn so với Dark theme để không bị chói/nhạt trên nền trắng */
+  --color-info: #0369a1;
+  --color-info-soft: rgba(3, 105, 161, 0.12);
+  --color-warn: #a16207;
+  --color-warn-soft: rgba(161, 98, 7, 0.12);
+  --color-destructive: #dc2626;
+  --color-on-destructive: #ffffff;
+  --color-destructive-soft: rgba(220, 38, 38, 0.12);
+  --color-ring: #0284c7;
+
+  /* Màu 3 kênh cảm biến được làm trầm hơn để dễ đọc trên nền biểu đồ sáng */
+  --telemetry-temp: #c2410c;
+  --telemetry-temp-soft: rgba(194, 65, 12, 0.12);
+  --telemetry-air: #0369a1;
+  --telemetry-air-soft: rgba(3, 105, 161, 0.12);
+  --telemetry-soil: #15803d;
+  --telemetry-soil-soft: rgba(21, 128, 61, 0.12);
+
+  /* Kính mờ trắng trong và bóng đổ dịu nhẹ trên nền sáng */
+  --glass-bg: rgba(255, 255, 255, 0.9);
+  --glass-border: rgba(15, 23, 42, 0.12);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 6px 16px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.12);
+}

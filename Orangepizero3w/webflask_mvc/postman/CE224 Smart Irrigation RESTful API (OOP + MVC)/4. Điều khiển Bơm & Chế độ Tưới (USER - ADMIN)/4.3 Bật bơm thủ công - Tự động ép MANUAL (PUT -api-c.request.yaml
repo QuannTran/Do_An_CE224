@@ -1,0 +1,14 @@
+$kind: http-request
+name: 4.3 Bật bơm thủ công -> Tự động ép MANUAL (PUT /api/control/motor)
+url: "{{base_url}}/api/control/motor"
+method: PUT
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "motor_state": 1
+    }
+order: 3000

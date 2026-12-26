@@ -1,0 +1,5 @@
+$kind: http-request
+name: 1.7 Biểu đồ DẠNG ẢNH SVG giải mã từ chart.bin (GET /api/charts/image?source=chart_bin)
+url: "{{base_url}}/api/charts/image?source=chart_bin"
+method: GET
+order: 7000

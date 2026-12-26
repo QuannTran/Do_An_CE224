@@ -1,0 +1,7 @@
+$kind: http-request
+name: 4.1 Xem trạng thái bơm & chế độ hiện hành (GET /api/control/state)
+url: "{{base_url}}/api/control/state"
+method: GET
+headers:
+  Authorization: Bearer {{admin_token}}
+order: 1000

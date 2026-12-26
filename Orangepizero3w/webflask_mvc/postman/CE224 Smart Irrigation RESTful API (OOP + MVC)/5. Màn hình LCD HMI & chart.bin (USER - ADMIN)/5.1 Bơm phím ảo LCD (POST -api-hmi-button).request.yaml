@@ -1,0 +1,14 @@
+$kind: http-request
+name: 5.1 Bơm phím ảo LCD (POST /api/hmi/button)
+url: "{{base_url}}/api/hmi/button"
+method: POST
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "button": "OK"
+    }
+order: 1000

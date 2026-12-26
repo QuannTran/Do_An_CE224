@@ -1,0 +1,16 @@
+$kind: http-request
+name: 5.2 Đồng bộ biểu đồ sang LCD / tái tạo chart.bin (POST /api/hmi/chart-sync)
+url: "{{base_url}}/api/hmi/chart-sync"
+method: POST
+headers:
+  Content-Type: application/json
+  Authorization: Bearer {{admin_token}}
+body:
+  type: text
+  content: |-
+    {
+      "metric": "temperature",
+      "range_mode": "DAYS",
+      "value": "1"
+    }
+order: 2000
