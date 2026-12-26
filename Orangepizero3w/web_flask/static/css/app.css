@@ -1,0 +1,1296 @@
+/*
+ * ============================================================================
+ * CE224 Smart Irrigation Web HMI — Kiểu Bố Cục & Thành Phần (Lớp 3: Component)
+ * File: web_flask/static/css/app.css
+ * ============================================================================
+ * Kiến trúc & Quy tắc thiết kế:
+ *   1) Tiêu thụ 100% Semantic Design Tokens từ `tokens.css` (KHÔNG chứa mã màu hex thô),
+ *      đảm bảo chuyển đổi Dark/Light theme đồng bộ hoàn hảo.
+ *   2) Mobile-first Responsive: mặc định tối ưu cho điện thoại (320px+), sau đó mở rộng
+ *      dần qua các breakpoint `@media (min-width: 768px)` (tablet/desktop nav + lưới 3/4 cột)
+ *      và `@media (min-width: 1024px)` (bố cục 2 cột `320px 1fr` ở Tab Tổng quan).
+ *   3) Quy tắc `[hidden] { display: none !important; }` bắt buộc ở đầu file để đảm bảo
+ *      khi `app.js` gán `el.hidden = true` trên các khối có `display: flex/grid` (như
+ *      `.alert-banner`, `.field-row`, `.tab-panel`) thì phần tử luôn ẩn tuyệt đối.
+ *   4) Chuẩn Accessibility (WCAG 2.1 AA): Skip link, `:focus-visible`, `.sr-only`,
+ *      vùng chạm tối thiểu 44x44px cho nút/input, và tôn trọng `prefers-reduced-motion`.
+ * ============================================================================
+ */
+
+/* Áp dụng `border-box` toàn cục để padding/border nằm gọn trong kích thước khai báo */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Quy tắc sống còn: ép mọi phần tử có thuộc tính HTML `hidden` phải ẩn hoàn toàn,
+ * tránh bị các class như `.alert-banner { display: flex; }` hay `.field-row { display: flex; }` ghi đè */
+[hidden] {
+  display: none !important;
+}
+
+/* Thiết lập cỡ chữ gốc 16px và ngăn Safari/iOS tự ý phóng đại chữ khi xoay ngang màn hình */
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Thân trang chính: nền/chữ lấy từ token, khóa cuộn ngang và chừa khoảng đệm đáy cho Mobile Bottom Nav */
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-body);
+  line-height: 1.5;
+  overflow-x: hidden;
+  padding-bottom: calc(var(--mobile-nav-height) + var(--space-4)); /* Tránh thanh nav di động che nội dung cuối */
+}
+
+/* ============================================================================
+ * TIỆN ÍCH TRỢ NĂNG (ACCESSIBILITY) & CÁC LỚP DÙNG CHUNG
+ * ============================================================================ */
+
+/* Liên kết nhảy nhanh (Skip Link) cho người dùng bàn phím: ẩn ngoài khung nhìn, chỉ hiện khi nhấn Tab */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: var(--space-2);
+  z-index: 200;
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+/* Hiện nút Skip Link ở góc trên trái ngay khi nhận tiêu điểm bàn phím */
+.skip-link:focus {
+  left: var(--space-4);
+}
+
+/* Vòng sáng chỉ thị tiêu điểm bàn phím rõ ràng trên mọi nút, tab, ô nhập liệu và vùng biểu đồ */
+:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+}
+
+/* Ẩn trực quan trên màn hình nhưng vẫn giữ lại cho trình đọc màn hình (Screen Reader Only) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Cố định bề rộng từng chữ số (`tabular-nums`) + font monospace để số liệu/đồng hồ KHÔNG bị rung lắc khi cập nhật mỗi 2s */
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
+}
+
+/* Kiểu mặc định cho toàn bộ biểu tượng SVG nét mảnh (inline stroke icons, không phụ thuộc icon font ngoài) */
+.icon {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex-shrink: 0; /* Không bị bóp méo trong các flex container hẹp */
+  stroke: currentColor; /* Tự ăn theo màu chữ của phần tử cha */
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Biến thể icon nhỏ (16px) dùng trong nút bấm, pill và thanh điều hướng */
+.icon-sm {
+  width: 1rem;
+  height: 1rem;
+}
+
+/* Biến thể icon lớn (22.4px) dùng trong logo thương hiệu và banner cảnh báo */
+.icon-lg {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+/* ============================================================================
+ * THANH ĐẦU TRANG CỐ ĐỊNH (STICKY GLASSMORPHISM TOPBAR)
+ * ============================================================================ */
+
+/* Thanh tiêu đề dính đầu trang (`sticky`) với hiệu ứng kính mờ trong suốt */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  min-height: var(--header-height);
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px); /* Làm mờ nội dung cuộn bên dưới thanh header */
+  border-bottom: 1px solid var(--glass-border);
+}
+
+/* Khung căn giữa nội dung topbar giới hạn ở `--container-max` (1280px) */
+.topbar-inner {
+  max-width: var(--container-max);
+  margin: 0 auto;
+  padding: var(--space-2) var(--space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+/* Cụm logo + tên đồ án bên trái topbar */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Ô biểu tượng giọt nước có viền và nền mờ xanh accent */
+.brand-mark {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  background: var(--color-accent-soft);
+  border: 1px solid var(--color-accent);
+  color: var(--color-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Tiêu đề chính "CE224 Smart Irrigation" */
+.brand-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+/* Dòng phụ hiển thị thông tin phần cứng & phiên bản Flask từ Jinja `{{ version }}` */
+.brand-sub {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--color-muted-foreground);
+}
+
+/* Cụm pill trạng thái ESP32, đồng hồ, nút Pause/Refresh/Theme bên phải topbar */
+.topbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ============================================================================
+ * HUY HIỆU TRẠNG THÁI (STATUS BADGES / PILLS)
+ * ============================================================================ */
+
+/* Huy hiệu dạng viên thuốc cơ bản (màu trung tính mặc định) */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border);
+  background: var(--color-muted);
+  color: var(--color-foreground);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Chấm tròn nhỏ 8px hiển thị trạng thái kết nối ESP32 bên trong pill */
+.pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-muted-foreground);
+}
+
+/* Biến thể OK / Online / Đủ nước (xanh lá) */
+.pill-ok {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.pill-ok .pill-dot {
+  background: var(--color-accent);
+}
+
+/* Biến thể Info / AUTO / Bình thường (xanh lơ) */
+.pill-info {
+  border-color: var(--color-info);
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.pill-info .pill-dot {
+  background: var(--color-info);
+}
+
+/* Biến thể Warn / Chờ ESP32 / Lỗi cảm biến / Nóng (vàng hổ phách) */
+.pill-warn {
+  border-color: var(--color-warn);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+
+.pill-warn .pill-dot {
+  background: var(--color-warn);
+}
+
+/* Biến thể Danger / ESP32 OFFLINE / Khát nước / Lỗi nghiêm trọng (đỏ) */
+.pill-danger {
+  border-color: var(--color-destructive);
+  background: var(--color-destructive-soft);
+  color: var(--color-destructive);
+}
+
+.pill-danger .pill-dot {
+  background: var(--color-destructive);
+}
+
+/* ============================================================================
+ * ĐIỀU HƯỚNG CHÍNH (DESKTOP TOP TABS & MOBILE BOTTOM BAR)
+ * ============================================================================ */
+
+/* Thanh tab ngang cho Desktop: mặc định ẩn trên mobile (<768px), sẽ bật `display: flex` ở breakpoint 768px */
+.desktop-nav {
+  display: none;
+  max-width: var(--container-max);
+  margin: 0 auto;
+  padding: 0 var(--space-4);
+  gap: var(--space-2);
+  border-top: 1px solid var(--glass-border);
+}
+
+/* Nút tab dùng chung cho cả Desktop Nav và Mobile Nav (đạt chuẩn cao tối thiểu 44px) */
+.nav-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent; /* Đường gạch chân giữ chỗ để không bị nhảy layout khi active */
+  color: var(--color-muted-foreground);
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.nav-tab:hover {
+  color: var(--color-foreground);
+}
+
+/* Tab đang được chọn (`aria-selected="true"` do `switchTab()` trong `app.js` cập nhật) */
+.nav-tab[aria-selected="true"] {
+  color: var(--color-accent);
+  border-bottom-color: var(--color-accent);
+}
+
+/* Thanh điều hướng cố định đáy màn hình dành cho điện thoại (chia đều 4 cột), tự ẩn khi màn hình >= 768px */
+.mobile-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  height: var(--mobile-nav-height);
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--glass-border);
+}
+
+/* Nút tab trong thanh đáy di động: xếp dọc icon phía trên chữ và chuyển vạch active lên cạnh trên */
+.mobile-nav .nav-tab {
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-1);
+  border-bottom: 0;
+  border-top: 2px solid transparent;
+  font-size: 0.72rem;
+}
+
+.mobile-nav .nav-tab[aria-selected="true"] {
+  border-top-color: var(--color-accent);
+}
+
+/* ============================================================================
+ * KHUNG NỘI DUNG CHÍNH & BANNER CẢNH BÁO FAIL-SAFE
+ * ============================================================================ */
+
+/* Khung bao toàn bộ nội dung chính giữa màn hình */
+.main-shell {
+  max-width: var(--container-max);
+  margin: 0 auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Đảm bảo các panel tab chưa được chọn không chiếm diện tích */
+.tab-panel[hidden] {
+  display: none;
+}
+
+/* Banner cảnh báo phần cứng / mất kết nối ESP32 (mặc định màu đỏ nghiêm trọng) */
+.alert-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-destructive);
+  background: var(--color-destructive-soft);
+  color: var(--color-foreground);
+}
+
+.alert-banner[hidden] {
+  display: none;
+}
+
+/* Biến thể cảnh báo mức vàng (khi ESP32 vẫn online nhưng cảm biến báo lỗi `sensor_fault`) */
+.alert-banner.alert-warn {
+  border-color: var(--color-warn);
+  background: var(--color-warn-soft);
+}
+
+.alert-banner .icon {
+  color: var(--color-destructive);
+  margin-top: 2px;
+}
+
+.alert-banner.alert-warn .icon {
+  color: var(--color-warn);
+}
+
+.alert-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.alert-desc {
+  margin: var(--space-1) 0 0;
+  font-size: 0.85rem;
+  color: var(--color-muted-foreground);
+}
+
+/* ============================================================================
+ * THẺ CHỨA (CARDS) & HỆ LƯỚI RESPONSIVE (GRIDS)
+ * ============================================================================ */
+
+/* Khối thẻ tiêu chuẩn tạo nền nổi, viền tinh gọn và đổ bóng nhẹ */
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Phần đầu thẻ: tiêu đề bên trái, huy hiệu/nút thao tác bên phải (tự xuống dòng khi hẹp) */
+.card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.card-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.02rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.card-subtitle {
+  margin: var(--space-1) 0 0;
+  font-size: 0.84rem;
+  color: var(--color-muted-foreground);
+}
+
+/* Lưới Tab 1 Tổng quan: 1 cột trên mobile, sẽ mở thành `320px 1fr` ở màn hình >= 1024px */
+.grid-overview {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-4);
+}
+
+/* Lưới 3 thẻ KPI cảm biến: 1 cột trên mobile, mở thành 3 cột bằng nhau ở >= 768px */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-4);
+}
+
+/* Lưới 2 cột (dùng trong Tab 2 Điều khiển): 1 cột trên mobile, 2 cột ở >= 768px */
+.grid-two {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-4);
+}
+
+/* ============================================================================
+ * THẺ CHỈ SỐ CẢM BIẾN (KPI TELEMETRY CARDS)
+ * ============================================================================ */
+
+/* Thẻ KPI có dải viền màu định danh 3px bên cạnh trái */
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  border-left: 3px solid var(--color-border-strong);
+}
+
+/* Ánh xạ màu viền trái theo từng kênh cảm biến */
+.kpi-card.kpi-temp {
+  border-left-color: var(--telemetry-temp);
+}
+
+.kpi-card.kpi-air {
+  border-left-color: var(--telemetry-air);
+}
+
+.kpi-card.kpi-soil {
+  border-left-color: var(--telemetry-soil);
+}
+
+.kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.kpi-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Tô màu icon khớp với dải màu của từng cảm biến */
+.kpi-temp .kpi-label .icon {
+  color: var(--telemetry-temp);
+}
+
+.kpi-air .kpi-label .icon {
+  color: var(--telemetry-air);
+}
+
+.kpi-soil .kpi-label .icon {
+  color: var(--telemetry-soil);
+}
+
+/* Hàng hiển thị con số lớn và đơn vị đo căn thẳng theo chân chữ (`baseline`) */
+.kpi-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.kpi-value {
+  font-size: 2.15rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.kpi-unit {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-muted-foreground);
+}
+
+/* Thanh tiến trình `<progress>` hiển thị trực quan mức đo so với dải cảm biến */
+.metric-progress {
+  width: 100%;
+  height: 8px;
+  appearance: none; /* Tắt giao diện mặc định của hệ điều hành để tùy biến đồng nhất */
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-muted);
+  overflow: hidden;
+}
+
+/* Rãnh nền thanh progress cho trình duyệt nhân WebKit/Blink (Chrome, Edge, Safari) */
+.metric-progress::-webkit-progress-bar {
+  background: var(--color-muted);
+  border-radius: var(--radius-pill);
+}
+
+/* Phần giá trị tô màu của thanh progress theo 3 kênh cảm biến (WebKit/Blink) */
+.kpi-temp .metric-progress::-webkit-progress-value {
+  background: var(--telemetry-temp);
+  border-radius: var(--radius-pill);
+}
+
+.kpi-air .metric-progress::-webkit-progress-value {
+  background: var(--telemetry-air);
+  border-radius: var(--radius-pill);
+}
+
+.kpi-soil .metric-progress::-webkit-progress-value {
+  background: var(--telemetry-soil);
+  border-radius: var(--radius-pill);
+}
+
+/* Phần giá trị tô màu của thanh progress dành riêng cho Firefox (`::-moz-progress-bar`) */
+.kpi-temp .metric-progress::-moz-progress-bar {
+  background: var(--telemetry-temp);
+}
+
+.kpi-air .metric-progress::-moz-progress-bar {
+  background: var(--telemetry-air);
+}
+
+.kpi-soil .metric-progress::-moz-progress-bar {
+  background: var(--telemetry-soil);
+}
+
+/* Chân thẻ KPI: hiển thị ngưỡng cảnh báo và dải đo tham chiếu */
+.kpi-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--color-muted-foreground);
+}
+
+/* ============================================================================
+ * WIDGET KHUÔN MẶT CÂY TRỒNG (ĐỒNG BỘ TRUNG TÂM MÀN HÌNH LCD IDLE)
+ * ============================================================================ */
+
+.face-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+}
+
+/* Biểu tượng khuôn mặt SVG cố định 112x112px */
+.face-svg {
+  width: 112px;
+  height: 112px;
+  display: block;
+}
+
+/* Vòng tròn viền mặt, hai mắt và đường cong miệng — mặc định màu info (NORMAL), có chuyển màu mượt */
+.face-ring {
+  fill: none;
+  stroke-width: 5;
+  stroke: var(--color-info);
+  transition: stroke var(--dur-base) var(--ease-out);
+}
+
+.face-eye {
+  fill: var(--color-info);
+  transition: fill var(--dur-base) var(--ease-out);
+}
+
+.face-mouth {
+  fill: none;
+  stroke: var(--color-info);
+  stroke-width: 5;
+  stroke-linecap: round;
+  transition: stroke var(--dur-base) var(--ease-out);
+}
+
+/* Trạng thái Đủ nước (HAPPY): chuyển toàn bộ mặt sang màu xanh lá accent */
+.face-panel.face-happy .face-ring,
+.face-panel.face-happy .face-mouth {
+  stroke: var(--color-accent);
+}
+.face-panel.face-happy .face-eye {
+  fill: var(--color-accent);
+}
+
+/* Trạng thái Khát nước (SAD) hoặc Lỗi/Mất kết nối (FAULT): chuyển toàn bộ mặt sang màu đỏ */
+.face-panel.face-sad .face-ring,
+.face-panel.face-sad .face-mouth,
+.face-panel.face-fault .face-ring,
+.face-panel.face-fault .face-mouth {
+  stroke: var(--color-destructive);
+}
+.face-panel.face-sad .face-eye,
+.face-panel.face-fault .face-eye {
+  fill: var(--color-destructive);
+}
+
+/* Trạng thái Nóng >35°C (HOT): chuyển toàn bộ mặt sang màu cam nhiệt độ */
+.face-panel.face-hot .face-ring,
+.face-panel.face-hot .face-mouth {
+  stroke: var(--telemetry-temp);
+}
+.face-panel.face-hot .face-eye {
+  fill: var(--telemetry-temp);
+}
+
+.face-state-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+/* Lưới 2x2 hiển thị 4 thông số tóm tắt dưới mặt cây (và tái sử dụng ở Tab Điều khiển) */
+.face-meta-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+/* Ô thông số phụ nhỏ gọn dùng khắp giao diện (Tổng quan, Điều khiển, Biểu đồ, SQLite) */
+.mini-stat {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+}
+
+.mini-stat-label {
+  display: block;
+  font-size: 0.74rem;
+  color: var(--color-muted-foreground);
+}
+
+.mini-stat-value {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 700;
+  margin-top: 2px;
+}
+
+/* ============================================================================
+ * HỆ THỐNG NÚT BẤM & NHÓM CHỌN SEGMENTED (VÙNG CHẠM TỐI THIỂU 44x44px)
+ * ============================================================================ */
+
+/* Nút chuẩn đạt ngưỡng chạm cảm ứng WCAG 2.1 (44x44px) để dễ bấm trên điện thoại */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  min-width: 44px;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-muted);
+  color: var(--color-foreground);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--color-card-elevated);
+  border-color: var(--color-foreground);
+}
+
+/* Khi nút bị khóa (`setButtonBusy(btn, true)` trong lúc gọi API): mờ xuống 60% và đổi con trỏ chờ */
+.btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Biến thể nút gọn dùng trên toolbar, phân trang và bộ lọc preset */
+.btn-sm {
+  min-height: 38px;
+  padding: var(--space-1) var(--space-3);
+  font-size: 0.82rem;
+}
+
+/* Nút vuông chỉ chứa icon (Refresh, Theme toggle) */
+.btn-icon {
+  padding: var(--space-2);
+}
+
+/* Nút hành động chính (Xanh lá Accent — Bật bơm, Tải biểu đồ, Chạy SQL, OK trên LCD) */
+.btn-accent {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.btn-accent:hover:not(:disabled) {
+  background: var(--color-accent);
+  border-color: var(--color-foreground);
+  opacity: 0.92;
+}
+
+/* Nút thông tin / chế độ đang chọn (Xanh lơ Info — Đồng bộ lên LCD, nút AUTO/MANUAL đang active) */
+.btn-info {
+  background: var(--color-info-soft);
+  border-color: var(--color-info);
+  color: var(--color-info);
+}
+
+/* Vòng hào quang 2px đánh dấu rõ ràng nút đang ở trạng thái kích hoạt */
+.btn-info.is-active,
+.btn-accent.is-active {
+  box-shadow: 0 0 0 2px var(--color-ring);
+}
+
+/* Nút nguy hiểm / Dừng khẩn cấp (Đỏ Destructive — E-STOP) */
+.btn-danger {
+  background: var(--color-destructive);
+  border-color: var(--color-destructive);
+  color: var(--color-on-destructive);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--color-destructive);
+  border-color: var(--color-foreground);
+  opacity: 0.92;
+}
+
+/* Nút nền trong suốt nhẹ cho thao tác phụ (VD: Xóa lọc) */
+.btn-ghost {
+  background: transparent;
+  border-color: var(--color-border);
+}
+
+/* Cụm nút xếp hàng ngang tự xuống dòng */
+.btn-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Hàng 2 nút chia đều 50/50 (cặp THỦ CÔNG / TỰ ĐỘNG và BẬT / TẮT BƠM) */
+.btn-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-3);
+}
+
+/* Thanh chọn phân đoạn (Segmented Control) dùng cho chọn đại lượng chart, DAYS/TIME và sub-tab SQLite */
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.segmented .btn {
+  min-height: 38px;
+  border-color: transparent;
+  background: transparent;
+  padding: var(--space-1) var(--space-3);
+  font-size: 0.84rem;
+}
+
+/* Nút đang được chọn bên trong Segmented Control nổi bật bằng nền xanh accent */
+.segmented .btn[aria-pressed="true"],
+.segmented .btn.is-active {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  border-color: var(--color-accent);
+}
+
+/* ============================================================================
+ * KHU VỰC ĐIỀU KHIỂN CHẤP HÀNH & BÀN PHÍM LCD ẢO 4 NÚT
+ * ============================================================================ */
+
+.control-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Khối nhóm chức năng con (Chế độ, Bơm, Phím LCD, Sức khỏe dịch vụ) */
+.control-block {
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.control-block-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.control-block-label {
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.control-help {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--color-muted-foreground);
+}
+
+/* Lưới D-Pad 3 cột cho 4 phím ảo mô phỏng nút bấm GPIO cạnh màn hình LCD 2.4":
+ *     [     ] [ UP  ] [     ]
+ *     [ ESC ] [ OK  ] [     ]
+ *     [     ] [DOWN ] [     ]
+ */
+.keypad-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  max-width: 320px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.keypad-up {
+  grid-column: 2;
+}
+
+.keypad-esc {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.keypad-ok {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.keypad-down {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+/* ============================================================================
+ * BỘ LỌC & ĐIỀU KHIỂN BIỂU MẪU (FORM CONTROLS & SQL EDITOR)
+ * ============================================================================ */
+
+/* Hàng các ô nhập liệu và nút lọc căn thẳng theo đáy (`align-items: flex-end`) */
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-muted-foreground);
+}
+
+/* Ô nhập liệu chuẩn (number, time, date, select, textarea) đồng nhất chiều cao tối thiểu 44px */
+.input,
+.select,
+.textarea {
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-subtle);
+  color: var(--color-foreground);
+  font-family: inherit;
+  font-size: 0.9rem;
+}
+
+/* Trình soạn thảo SQL (`#sql-editor`): kéo giãn chiều dọc, dùng font monospace để dễ đọc câu lệnh */
+.textarea {
+  width: 100%;
+  min-height: 112px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+/* ============================================================================
+ * BIỂU ĐỒ SVG TƯƠNG TÁC (INTERACTIVE SVG CHART — KẾT HỢP VỚI `chart.js`)
+ * ============================================================================ */
+
+.chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+/* Khung sân khấu biểu đồ (`#chart-stage`): có `tabindex="0"` để nhận phím mũi tên & zoom */
+.chart-stage {
+  position: relative;
+  width: 100%;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  overflow: hidden;
+}
+
+/* Thẻ `<svg>` tự co giãn theo chiều rộng khung chứa dựa trên tỷ lệ `viewBox="0 0 880 330"` */
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  min-height: 260px;
+}
+
+/* Đường lưới ngang trục Y dạng nét đứt nhẹ */
+.chart-grid-line {
+  stroke: var(--color-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+/* Đường ngưỡng cảnh báo (khô 30%, nóng 35°C) nét đứt thưa nổi bật */
+.chart-threshold-line {
+  stroke-width: 1.25;
+  stroke-dasharray: 6 4;
+  opacity: 0.85;
+}
+
+/* Chữ nhãn giá trị trục Y và mốc thời gian trục X dùng font monospace gọn gàng */
+.chart-axis-text {
+  fill: var(--color-muted-foreground);
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+/* Nét vẽ cơ bản của đường đồ thị (không tô ruột, bo tròn đầu và khớp nối) */
+.chart-line {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Màu đường riêng cho 3 kênh; kênh Độ ẩm không khí dùng nét đứt `7 4` giúp phân biệt cả khi mù màu */
+.chart-line-temp {
+  stroke: var(--telemetry-temp);
+}
+
+.chart-line-air {
+  stroke: var(--telemetry-air);
+  stroke-dasharray: 7 4;
+}
+
+.chart-line-soil {
+  stroke: var(--telemetry-soil);
+}
+
+/* Vùng tô nền mờ bên dưới đường (chỉ kích hoạt ở chế độ xem đơn đại lượng) */
+.chart-area-temp {
+  fill: var(--telemetry-temp-soft);
+}
+
+.chart-area-air {
+  fill: var(--telemetry-air-soft);
+}
+
+.chart-area-soil {
+  fill: var(--telemetry-soil-soft);
+}
+
+/* Đường dóng dọc crosshair chạy theo con trỏ chuột/phím mũi tên */
+.chart-crosshair {
+  stroke: var(--color-foreground);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  opacity: 0.55;
+}
+
+/* Chấm tròn đánh dấu mẫu dữ liệu đang soi (có viền tách nền `--color-background`) */
+.chart-point-active {
+  stroke: var(--color-background);
+  stroke-width: 2;
+}
+
+/* Thanh hiển thị chi tiết mốc thời gian & giá trị đang soi bên dưới biểu đồ */
+.chart-tooltip-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  font-size: 0.84rem;
+}
+
+/* Lưới 4 ô thống kê Min/Avg/Max/Last: 2 cột trên mobile, mở ra 4 cột trên >= 768px */
+.chart-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+/* Hàng chú giải màu đường biểu đồ (Legend) */
+.legend-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  font-size: 0.82rem;
+  color: var(--color-muted-foreground);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Đoạn nét mẫu dài 20px bên cạnh tên kênh cảm biến */
+.legend-swatch {
+  width: 20px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.swatch-temp {
+  background: var(--telemetry-temp);
+}
+
+/* Chú giải ẩm không khí hiển thị đúng kiểu nét đứt tương ứng với `.chart-line-air` */
+.swatch-air {
+  border-top: 3px dashed var(--telemetry-air);
+}
+
+.swatch-soil {
+  background: var(--telemetry-soil);
+}
+
+/* ============================================================================
+ * BẢNG DỮ LIỆU SQLITE & THANH PHÂN TRANG (TABLES & PAGINATION)
+ * ============================================================================ */
+
+/* Khung cuộn ngang cho bảng rộng trên màn hình nhỏ mà không làm vỡ bố cục toàn trang */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+/* Ô tiêu đề và ô dữ liệu giữ trên 1 dòng (`nowrap`) để dễ đối chiếu cột thời gian/số liệu */
+.data-table th,
+.data-table td {
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+/* Hàng tiêu đề bảng chữ in hoa nhỏ, tách biệt nhẹ bằng màu nền phụ */
+.data-table th {
+  background: var(--color-surface-subtle);
+  color: var(--color-muted-foreground);
+  font-weight: 700;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+/* Làm sáng nhẹ hàng đang rê chuột qua để dễ dóng ngang nhiều cột */
+.data-table tbody tr:hover {
+  background: var(--color-surface-subtle);
+}
+
+/* Thanh phân trang cuối bảng (hiển thị trang hiện tại bên trái, nút Trước/Sau bên phải) */
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  font-size: 0.84rem;
+  color: var(--color-muted-foreground);
+}
+
+/* Trạng thái trống khi bảng chưa có dữ liệu hoặc bộ lọc không khớp bản ghi nào */
+.empty-state {
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+/* Lưới 4 ô tổng quan SQLite: 2 cột trên mobile, mở ra 4 cột ở >= 768px */
+.db-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-3);
+}
+
+/* ============================================================================
+ * VÙNG THÔNG BÁO NỔI (TOAST STACK) & HỘP LỖI SQL EXPLORER
+ * ============================================================================ */
+
+/* Khung chứa toast neo góc dưới phải phía trên Mobile Bottom Nav; `pointer-events: none` để không chắn thao tác bấm bên dưới */
+.toast-stack {
+  position: fixed;
+  right: var(--space-4);
+  bottom: calc(var(--mobile-nav-height) + var(--space-4));
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: min(380px, calc(100vw - 2rem));
+  pointer-events: none;
+}
+
+/* Từng thẻ toast cho phép tương tác (`pointer-events: auto`) và có viền trái 4px phân loại mức độ */
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-card);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: var(--shadow-lg);
+  font-size: 0.86rem;
+  pointer-events: auto;
+}
+
+.toast-ok {
+  border-left: 4px solid var(--color-accent);
+}
+
+.toast-err {
+  border-left: 4px solid var(--color-destructive);
+}
+
+.toast-info {
+  border-left: 4px solid var(--color-info);
+}
+
+/* Hộp báo lỗi khi câu lệnh SQL bị từ chối hoặc sai cú pháp trong SQL Explorer */
+.sql-error-box {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-destructive);
+  background: var(--color-destructive-soft);
+  color: var(--color-foreground);
+  font-size: 0.86rem;
+  margin-top: var(--space-3);
+}
+
+.sql-error-box[hidden] {
+  display: none;
+}
+
+/* ============================================================================
+ * ĐIỂM NGẮT RESPONSIVE (BREAKPOINTS: 768px, 1024px) & GIẢM CHUYỂN ĐỘNG
+ * ============================================================================ */
+
+/* Màn hình Tablet trở lên (>= 768px): chuyển sang Desktop Top Nav, ẩn Mobile Bottom Nav, mở rộng lưới nhiều cột */
+@media (min-width: 768px) {
+  body {
+    padding-bottom: var(--space-8); /* Không còn Mobile Bottom Nav nên thu gọn khoảng đệm đáy */
+  }
+
+  .desktop-nav {
+    display: flex;
+  }
+
+  .mobile-nav {
+    display: none;
+  }
+
+  .toast-stack {
+    bottom: var(--space-5); /* Hạ vùng toast sát góc dưới phải màn hình desktop */
+  }
+
+  /* 3 thẻ KPI (Nhiệt độ, Ẩm KK, Ẩm đất) xếp thành 1 hàng 3 cột */
+  .kpi-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  /* 4 thẻ thống kê Biểu đồ và Tổng quan SQLite xếp thành 1 hàng 4 cột */
+  .chart-stats-grid,
+  .db-stats-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  /* Tab Điều khiển chia đôi: bên trái Bảng tưới cây, bên phải Remote LCD ảo & Health */
+  .grid-two {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+/* Màn hình Laptop/Desktop rộng (>= 1024px): Tab Tổng quan chia 2 cột: Trái cố định 320px (Mặt cây), Phải co giãn (3 KPI + Điều khiển nhanh) */
+@media (min-width: 1024px) {
+  .grid-overview {
+    grid-template-columns: 320px 1fr;
+    align-items: start;
+  }
+}
+
+/* Tôn trọng tùy chọn "Giảm chuyển động" của hệ điều hành (WCAG Accessibility) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,123 @@
+# ==============================================================================
+# FILE: ce224-hmi.service (cài tại /etc/systemd/system/ce224-hmi.service)
+# VAI TRÒ: Dịch vụ giao diện người dùng nhúng (HMI) viết bằng C + thư viện LVGL
+#          hiển thị trực tiếp lên màn hình TFT SPI ILI9342 (320x240).
+#   - Giao tiếp màn hình qua Buffered SPI tốc độ 16 MHz, chia gói 4096 byte/lần.
+#   - Hỗ trợ đọc 4 nút nhấn điều hướng theo cơ chế kép (Dual Input):
+#       + Ưu tiên ngắt chuẩn Linux Input (`evdev` qua `/dev/input/ce224-keys`)
+#       + Dự phòng ngắt phần cứng trực tiếp qua thư viện `libgpiod` (`/dev/gpiochip*`)
+#   - Đọc cảm biến thời gian thực từ `/dev/shm` ở chế độ CHỈ ĐỌC (Read-Only) và
+#     gửi lệnh điều khiển bơm trực tiếp qua `/run/ce224/ctrl.sock`.
+#   - Áp dụng Cgroup Device Whitelist (`DevicePolicy=closed`): chỉ cấp quyền mở
+#     đúng 4 nút thiết bị phần cứng cần thiết, khóa chết mọi thiết bị `/dev/*` khác.
+#
+# LỆNH QUẢN TRỊ & CHẨN ĐOÁN NHANH TRÊN BOARD:
+#   - Xem trạng thái : sudo systemctl status ce224-hmi.service
+#   - Xem log trực tiếp: journalctl -u ce224-hmi.service -f
+#   - Kiểm tra quyền thiết bị: ls -l /dev/spidev3.0 /dev/gpiochip* /dev/input/ce224-keys
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# PHẦN [Unit]: Mô tả dịch vụ và thứ tự khởi động
+# ------------------------------------------------------------------------------
+[Unit]
+# Chuỗi mô tả ngắn hiển thị trong `systemctl status` và log khởi động
+Description=CE224 v2 LVGL HMI Service (Buffered SPI + Dual evdev/libgpiod IRQ + Direct Control)
+# Khởi chạy sau khi hệ thống tệp cục bộ sẵn sàng và `ce224-tcp.service` đã báo READY=1
+# (đã tạo xong vùng nhớ Shared Memory `/dev/shm` để HMI đọc ngay không bị lỗi ENOENT)
+After=local-fs.target ce224-tcp.service
+# Phụ thuộc mềm vào cả TCP Gateway (dữ liệu live) và DB Service (biểu đồ lịch sử);
+# nếu 1 trong 2 service kia restart, màn hình HMI vẫn sống và tự nối lại mượt mà
+Wants=ce224-tcp.service ce224-db.service
+
+# ------------------------------------------------------------------------------
+# PHẦN [Service]: Vòng đời, nhóm phần cứng, Watchdog và tường lửa thiết bị Cgroup
+# ------------------------------------------------------------------------------
+[Service]
+# Tiến trình C tự báo `READY=1` qua `sd_notify()` sau khi khởi tạo xong SPI LCD,
+# nút nhấn và vòng lặp LVGL
+Type=notify
+# Software Watchdog 30 giây: nếu vòng lặp đồ họa LVGL hoặc đường truyền SPI bị treo
+# quá 30s không gửi nhịp tim `WATCHDOG=1`, systemd sẽ tự giết và khởi động lại màn hình
+WatchdogSec=30
+# Chạy dưới tài khoản hệ thống không đặc quyền `ce224` (không chạy bằng root)
+User=ce224
+# Nhóm chính `ce224` để dùng chung quyền socket `/run/ce224` và SHM
+Group=ce224
+# Cấp thêm 3 nhóm phụ phần cứng (`spi`, `gpio`, `input`) để tiến trình không đặc quyền
+# vẫn mở được thiết bị SPI LCD, chân GPIO (DC/RST/nút) và Linux Input Event
+SupplementaryGroups=spi gpio input
+# Mặt nạ tạo file mặc định `0027` (file tối đa 0640, thư mục 0750)
+UMask=0027
+# Tự tạo thư mục runtime trên RAM `/run/ce224` (tmpfs)
+RuntimeDirectory=ce224
+# Quyền truy cập `0750` cho `/run/ce224`
+RuntimeDirectoryMode=0750
+# Giữ nguyên `/run/ce224` khi HMI restart để không làm mất socket của TCP/DB/Web
+RuntimeDirectoryPreserve=yes
+# Đặt thư mục làm việc hiện tại vào thư mục chứa binary và tài nguyên HMI
+WorkingDirectory=/opt/ce224/hmi_lvgl
+# Lệnh khởi chạy chương trình nhị phân LVGL HMI:
+#   - `--speed 16000000`: xung clock SPI 16 MHz (cân bằng tốc độ vẽ mượt & chống nhiễu dây)
+#   - `--chunk 4096`    : chia mỗi gói truyền SPI `ioctl` tối đa 4096 byte, khớp kích
+#                         thước bộ đệm mặc định `spidev.bufsiz=4096` của Linux kernel
+ExecStart=/opt/ce224/hmi_lvgl/ce224_hmi --speed 16000000 --chunk 4096
+# Tự động khởi động lại mọi lúc nếu tiến trình HMI thoát bất thường
+Restart=always
+# Chờ 2 giây trước khi restart để phần cứng SPI/GPIO kịp giải phóng sạch
+RestartSec=2
+# Đưa toàn bộ stdout vào `systemd-journald`
+StandardOutput=journal
+# Đưa toàn bộ stderr vào `systemd-journald`
+StandardError=journal
+
+# CIS Linux Benchmark / Systemd Sandboxing Hardening (chỉ cấp đúng device LCD + GPIO + Input)
+# Cấm tiến trình nâng đặc quyền qua SUID/SGID hoặc file capabilities
+NoNewPrivileges=yes
+# Gắn toàn bộ cây thư mục `/` ở chế độ chỉ đọc (Read-Only), chặn mọi ghi chép lên thẻ SD
+ProtectSystem=strict
+# Ẩn hoàn toàn `/home`, `/root`, `/run/user` khỏi tiến trình HMI
+ProtectHome=yes
+# Cô lập `/tmp` và `/var/tmp` riêng cho tiến trình
+PrivateTmp=yes
+# Đặt `/proc/sys` và `/sys` thành chỉ đọc, chặn thay đổi cấu hình kernel
+ProtectKernelTunables=yes
+# Cấm nạp hoặc gỡ kernel module
+ProtectKernelModules=yes
+# Đặt `/sys/fs/cgroup` thành chỉ đọc, ngăn tự gỡ giới hạn tài nguyên
+ProtectControlGroups=yes
+# Cấm tạo file có bit SUID/SGID
+RestrictSUIDSGID=yes
+# Khóa execution domain (`personality()`) về kiến trúc gốc
+LockPersonality=yes
+# TƯỜNG LỬA THIẾT BỊ TẦNG KERNEL (Cgroup Device Whitelist):
+# `closed` chặn tuyệt đối quyền truy cập tới MỌI thiết bị trong `/dev/*` (chỉ chừa
+# vài thiết bị ảo tối thiểu như `/dev/null`, `/dev/zero`, `/dev/urandom`); chỉ những
+# thiết bị được liệt kê tường minh bằng `DeviceAllow=` ngay dưới mới được mở!
+DevicePolicy=closed
+# Chỉ cho phép đọc & ghi (`rw`) bus SPI3 CS0 để gửi lệnh/pixel ra màn hình TFT ILI9342
+DeviceAllow=/dev/spidev3.0 rw
+# Cho phép đọc & ghi (`rw`) chip GPIO chính (chân DC, RST màn hình và nút nhấn fallback)
+DeviceAllow=/dev/gpiochip0 rw
+# Cho phép đọc & ghi (`rw`) chip GPIO phụ (bank R_PIO của SoC Allwinner khi quét libgpiod)
+DeviceAllow=/dev/gpiochip1 rw
+# Chỉ cho phép ĐỌC (`r`, không cho ghi `w`) các thiết bị ký tự nhóm Input (`/dev/input/event*`)
+# để nhận sự kiện nhấn nút mà không thể bơm phím giả vào hệ thống
+DeviceAllow=char-input r
+# Chỉ cho phép ghi/kết nối vào `/run/ce224` (giao tiếp `ctrl.sock` và `db.sock`)
+ReadWritePaths=/run/ce224
+# CƯỠNG CHẾ SINGLE-WRITER Ở TẦNG KERNEL: gắn `/dev/shm` ở chế độ CHỈ ĐỌC (Read-Only)
+# cùng thư mục mã thực thi `/opt/ce224` -> ngay cả khi có lỗi con trỏ C, HMI hoàn toàn
+# không thể ghi đè làm hỏng bộ nhớ Shared Memory của `ce224-tcp`
+ReadOnlyPaths=/dev/shm /opt/ce224
+# Giới hạn cứng RAM tối đa 64 MB (cgroup v2)
+MemoryMax=64M
+# Giới hạn định mức CPU tối đa 50% của 1 nhân CPU
+CPUQuota=50%
+
+# ------------------------------------------------------------------------------
+# PHẦN [Install]: Tự động chạy cùng hệ thống lúc khởi động board
+# ------------------------------------------------------------------------------
+[Install]
+# Tự động bật giao diện màn hình LCD ngay khi hệ thống đạt mức multi-user lúc boot
+WantedBy=multi-user.target

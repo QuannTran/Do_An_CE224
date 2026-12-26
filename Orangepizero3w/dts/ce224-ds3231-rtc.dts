@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * ============================================================================
+ * FILE: ce224-ds3231-rtc.dts
+ * MỤC ĐÍCH: Device Tree Overlay (DTO) kích hoạt bus I2C0 (TWI0) và gắn module
+ *           đồng hồ thời gian thực ngoài Maxim/Analog Devices DS3231 RTC.
+ * ĐÍCH PHẦN CỨNG (Target):
+ *   - Board : Orange Pi Zero 3W
+ *   - SoC   : Allwinner A733 (họ sun60iw2)
+ *   - Bus   : &twi0 = /soc@3000000/twi@2510000 (trên Allwinner, I2C được đặt tên là
+ *             TWI — Two-Wire Interface)
+ *
+ * VÌ SAO CẦN DS3231 RTC TRÊN HỆ THỐNG NÔNG NGHIỆP CE224:
+ *   - Orange Pi Zero 3W đặt ở nhà kính/vườn có thể mất điện hoặc mất kết nối
+ *     Internet (không đồng bộ được giờ qua NTP).
+ *   - Nếu không có RTC dùng pin cúc áo dự phòng (CR2032), đồng hồ hệ thống khi
+ *     khởi động lại sẽ bị lùi về mốc cũ (hoặc 1970), làm sai lệch timestamp trong
+ *     SQLite và gây xáo trộn thứ tự trục thời gian trên biểu đồ TIME/DAYS.
+ *   - Chip DS3231 tích hợp thạch anh bù nhiệt (TCXO, sai số chỉ ~±2 ppm, lệch
+ *     chưa tới ~1 phút/năm), tự động duy trì thời gian chuẩn ngay khi mất nguồn.
+ *
+ * SƠ ĐỒ ĐẤU DÂY TRÊN HEADER 40-PIN:
+ *   - VCC -> Pin 1 (Nguồn 3.3V — tuyệt đối không cấp 5V để bảo vệ mức logic I2C)
+ *   - GND -> Pin 6 (Mass chung)
+ *   - SDA -> Pin 3 (Đường dữ liệu SDA.0 của bus TWI0)
+ *   - SCL -> Pin 5 (Đường xung nhịp SCL.0 của bus TWI0)
+ *
+ * BIÊN DỊCH & KIỂM CHỨNG TRÊN BOARD:
+ *   - Biên dịch sang nhị phân .dtbo:
+ *       dtc -@ -I dts -O dtb -o ce224-ds3231-rtc.dtbo ce224-ds3231-rtc.dts
+ *   - Kiểm tra sau khi nạp overlay và reboot:
+ *       i2cdetect -y 0                  (địa chỉ 0x68 hiển thị "UU" = kernel đã chiếm quyền)
+ *       dmesg | grep -iE "rtc|ds1307"   (xác nhận driver rtc-ds1307 probe thành công)
+ *       sudo hwclock -r -f /dev/rtc1    (đọc giờ trực tiếp từ chip DS3231)
+ * ============================================================================
+ */
+
+/* Khai báo cú pháp Device Tree Source v1 (chuẩn bắt buộc) */
+/dts-v1/;
+
+/* Đánh dấu file là Device Tree Overlay (plugin) để ghép động vào DTB gốc lúc boot */
+/plugin/;
+
+/* Nút gốc của overlay */
+/ {
+    /* Định danh họ SoC Allwinner A733 (sun60iw2) để đảm bảo đúng phần cứng đích */
+    compatible = "allwinner,sun60iw2";
+
+    /* ------------------------------------------------------------------------
+     * FRAGMENT 0: Kích hoạt bộ điều khiển I2C0 (&twi0) và khai báo slave DS3231
+     * ------------------------------------------------------------------------ */
+    fragment@0 {
+        /* Tham chiếu tới node bus I2C0/TWI0 đã định nghĩa sẵn trong DTB gốc của SoC */
+        target = <&twi0>;
+
+        /* Khối nội dung sẽ được hợp nhất (merge) vào bên trong node &twi0 */
+        __overlay__ {
+            /* Chuyển trạng thái bus TWI0 từ "disabled" sang "okay" để kernel
+             * cấp clock, cấu hình chân SDA/SCL và khởi tạo driver bus I2C0 */
+            status = "okay";
+
+            /* Quy ước đánh địa chỉ cho các node con nằm trên bus I2C:
+             * - #address-cells = <1>: mỗi thiết bị con dùng 1 số nguyên 32-bit
+             *   trong thuộc tính `reg` để khai báo địa chỉ I2C 7-bit */
+            #address-cells = <1>;
+
+            /* - #size-cells = <0>: thiết bị slave I2C chỉ có địa chỉ bus, không có
+             *   kích thước vùng nhớ ánh xạ (memory-mapped region) nên kích thước = 0 */
+            #size-cells = <0>;
+
+            /* Khai báo thiết bị RTC gắn trên bus I2C0 tại địa chỉ 0x68.
+             * Lưu ý chuẩn DTS: hậu tố `@68` (unit-address) phải khớp với `reg = <0x68>` */
+            rtc@68 {
+                /* Chuỗi định danh phần cứng để Linux Kernel tự động gọi driver
+                 * chuẩn `rtc-ds1307` (drivers/rtc/rtc-ds1307.c, hỗ trợ họ DS3231)
+                 * và đăng ký thiết bị ký tự `/dev/rtcX` */
+                compatible = "maxim,ds3231";
+
+                /* Địa chỉ I2C 7-bit cố định của chip DS3231 (0x68 = 104 hệ thập phân) */
+                reg = <0x68>;
+
+                /* Kích hoạt node thiết bị để kernel thực thi hàm probe() lúc khởi động */
+                status = "okay";
+            };
+        };
+    };
+};

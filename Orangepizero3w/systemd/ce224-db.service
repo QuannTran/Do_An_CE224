@@ -1,0 +1,113 @@
+# ==============================================================================
+# FILE: ce224-db.service (cài tại /etc/systemd/system/ce224-db.service)
+# VAI TRÒ: Dịch vụ quản lý cơ sở dữ liệu lịch sử SQLite WAL & xuất biểu đồ RAM
+#          của hệ thống CE224 v2 (`Database_manager.py`).
+#   - Áp dụng kiến trúc "Zero 2s Flash Wear" chống mòn thẻ nhớ MicroSD/eMMC:
+#     + Đọc mẫu cảm biến liên tục từ Shared Memory / nguồn telemetry trên RAM.
+#     + Xuất file dữ liệu biểu đồ theo kiểu ghi nguyên tử (atomic rename) vào RAM
+#       tmpfs (`/run/ce224`) để HMI/Web đọc cực nhanh mà KHÔNG ghi thẻ nhớ mỗi 2s.
+#     + Chỉ flush bản ghi xuống SQLite WAL (`/var/lib/ce224/sensor_data.db`) mỗi
+#       300 giây (5 phút) và tự dọn dữ liệu cũ hơn 90 ngày.
+#   - Mở Unix Domain Socket `/run/ce224/db.sock` phục vụ truy vấn/healthcheck.
+#
+# LỆNH QUẢN TRỊ & CHẨN ĐOÁN NHANH TRÊN BOARD:
+#   - Xem trạng thái : sudo systemctl status ce224-db.service
+#   - Xem log trực tiếp: journalctl -u ce224-db.service -f
+#   - Kiểm tra DB WAL: sqlite3 /var/lib/ce224/sensor_data.db "PRAGMA journal_mode;"
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# PHẦN [Unit]: Mô tả dịch vụ và quan hệ phụ thuộc với tầng Gateway TCP
+# ------------------------------------------------------------------------------
+[Unit]
+# Chuỗi mô tả ngắn hiển thị trong `systemctl status` và log hệ thống
+Description=CE224 v2 SQLite WAL History & Atomic tmpfs Chart Service (Zero 2s Flash Wear)
+# Khởi chạy sau khi hệ thống tệp cục bộ sẵn sàng và `ce224-tcp.service` đã báo
+# READY=1 (đã khởi tạo xong vùng nhớ Shared Memory telemetry)
+After=local-fs.target ce224-tcp.service
+# Phụ thuộc mềm vào `ce224-tcp.service`: tự kéo `ce224-tcp` chạy theo nếu chưa bật,
+# nhưng nếu `ce224-tcp` restart ngắn hạn thì `ce224-db` không bị dừng đột ngột theo
+Wants=ce224-tcp.service
+
+# ------------------------------------------------------------------------------
+# PHẦN [Service]: Cấu hình tiến trình Python, Watchdog, thư mục State & Hardening
+# ------------------------------------------------------------------------------
+[Service]
+# Service tự gửi tín hiệu `READY=1` qua giao thức `sd_notify` sau khi mở xong DB
+# SQLite WAL và bind thành công `/run/ce224/db.sock`
+Type=notify
+# Software Watchdog 30 giây: nếu vòng lặp Python bị treo khóa DB hoặc kẹt I/O quá
+# 30s không gửi nhịp tim `WATCHDOG=1`, systemd sẽ tự giết và khởi động lại
+WatchdogSec=30
+# Chạy bằng user hệ thống không đặc quyền `ce224` (không dùng root)
+User=ce224
+# Nhóm chính `ce224` để chia sẻ quyền đọc/truy cập socket với HMI và Web
+Group=ce224
+# Mặt nạ tạo file mặc định `0027`: file DB/WAL/socket tạo mới có quyền tối đa `0640`
+# (chủ `ce224` đọc/ghi, nhóm `ce224` chỉ đọc, người dùng khác bị từ chối hoàn toàn)
+UMask=0027
+# Tự động tạo thư mục runtime trên RAM tại `/run/ce224` (tmpfs)
+RuntimeDirectory=ce224
+# Đặt quyền `0750` (rwxr-x---) cho `/run/ce224`
+RuntimeDirectoryMode=0750
+# Giữ lại `/run/ce224` khi service restart để không xóa mất `ctrl.sock` của `ce224-tcp`
+RuntimeDirectoryPreserve=yes
+# Yêu cầu systemd tự tạo và quản lý thư mục trạng thái bền vững theo chuẩn FHS
+# tại `/var/lib/ce224` (thuộc sở hữu `ce224:ce224`) để lưu cơ sở dữ liệu SQLite
+StateDirectory=ce224
+# Đặt quyền `0750` (rwxr-x---) cho `/var/lib/ce224`
+StateDirectoryMode=0750
+# Đặt thư mục làm việc hiện tại của tiến trình về thư mục gốc ứng dụng
+WorkingDirectory=/opt/ce224
+# Khởi chạy trình quản lý dữ liệu bằng Python 3 với các tham số chống mòn flash:
+#   - `--db /var/lib/ce224/sensor_data.db`: đường dẫn file cơ sở dữ liệu SQLite WAL
+#   - `--db-interval 300`: chu kỳ ghi dữ liệu xuống thẻ nhớ mỗi 300 giây (5 phút)
+#   - `--retention-days 90`: tự động xóa dữ liệu cũ quá 90 ngày tránh tràn bộ nhớ
+ExecStart=/usr/bin/python3 /opt/ce224/Database_manager.py --db /var/lib/ce224/sensor_data.db --db-interval 300 --retention-days 90
+# Luôn tự động khởi động lại nếu tiến trình dừng bất thường hoặc bị Watchdog cắt
+Restart=always
+# Nghỉ 2 giây giữa các lần restart để tránh vòng lặp khởi động dồn dập
+RestartSec=2
+# Ghi luồng stdout vào `systemd-journald`
+StandardOutput=journal
+# Ghi luồng stderr vào `systemd-journald`
+StandardError=journal
+
+# CIS Linux Benchmark / Systemd Sandboxing Hardening
+# Cấm nâng đặc quyền qua SUID/SGID hay file capabilities
+NoNewPrivileges=yes
+# Gắn toàn bộ cây thư mục gốc `/` ở chế độ chỉ đọc (Read-Only) cho tiến trình này,
+# chỉ ngoại trừ đúng 2 thư mục được phép ghi bên dưới
+ProtectSystem=strict
+# Ẩn hoàn toàn `/home`, `/root`, `/run/user` khỏi tiến trình
+ProtectHome=yes
+# Cô lập `/tmp` và `/var/tmp` riêng biệt, chống tấn công chiếm file tạm
+PrivateTmp=yes
+# Đặt `/proc/sys` và `/sys` thành chỉ đọc, chặn sửa tham số kernel
+ProtectKernelTunables=yes
+# Cấm nạp hoặc gỡ kernel module
+ProtectKernelModules=yes
+# Đặt `/sys/fs/cgroup` thành chỉ đọc, ngăn tiến trình thay đổi giới hạn cgroup
+ProtectControlGroups=yes
+# Cấm tạo file có bit SUID/SGID
+RestrictSUIDSGID=yes
+# Khóa execution domain (`personality()`) về kiến trúc gốc của hệ thống
+LockPersonality=yes
+# Chỉ cho phép GHI vào đúng 2 vị trí cần thiết:
+#   - `/var/lib/ce224`: ghi file SQLite chính cùng file `-wal` và `-shm`
+#   - `/run/ce224`    : mở `/run/ce224/db.sock` và ghi file biểu đồ JSON tmpfs
+# Lưu ý: KHÔNG cấp quyền ghi `/dev/shm` -> bảo vệ nguyên tắc Single-Writer của TCP
+ReadWritePaths=/var/lib/ce224 /run/ce224
+# Mã nguồn `/opt/ce224` chỉ được phép đọc, ngăn tự sửa đổi script khi bị xâm nhập
+ReadOnlyPaths=/opt/ce224
+# Giới hạn cứng RAM tối đa 64 MB (cgroup v2), bảo vệ bộ nhớ toàn board
+MemoryMax=64M
+# Giới hạn định mức CPU tối đa 50% của 1 nhân CPU
+CPUQuota=50%
+
+# ------------------------------------------------------------------------------
+# PHẦN [Install]: Tự động chạy cùng hệ thống khi kích hoạt (`systemctl enable`)
+# ------------------------------------------------------------------------------
+[Install]
+# Khởi chạy tự động khi hệ thống vào trạng thái đa người dùng chuẩn lúc boot
+WantedBy=multi-user.target

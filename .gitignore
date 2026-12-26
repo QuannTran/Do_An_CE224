@@ -56,7 +56,22 @@ desktop.ini
 *.log
 *.tmp
 *.temp
-
-
 .env
+
+# CE224 Orange Pi Zero 3W build outputs, third-party LVGL, runtime DB & secrets
+Orangepizero3w/hmi_lvgl/build/
+Orangepizero3w/hmi_lvgl/lvgl/
+Orangepizero3w/hmi_lvgl/ce224_hmi
+Orangepizero3w/tcp/ce224_tcp_server
+Orangepizero3w/tcp/test_tcp_unit
+Orangepizero3w/ili9341_demo/ili9341_demo
+Orangepizero3w/dts/*.dtbo
+**/*.a
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/__pycache__/
+*.pyc
+*.key
+
 

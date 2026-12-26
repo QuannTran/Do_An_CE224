@@ -1,0 +1,86 @@
+name: CE224 Orange Pi Zero 3W CI/CD
+
+on:
+  push:
+    branches: [ main, master, develop ]
+    paths:
+      - 'Orangepizero3w/**'
+      - '.github/workflows/ce224-ci-cd.yml'
+  pull_request:
+    paths:
+      - 'Orangepizero3w/**'
+  workflow_dispatch:
+    inputs:
+      deploy_board:
+        description: 'Run CD deploy job to Orange Pi Zero 3W (requires self-hosted runner or SSH secret)'
+        required: false
+        default: 'false'
+
+jobs:
+  ci-quality-and-tests:
+    name: C11 Static Analysis, Sanitizers, ARM64 Cross-Compile & Python Tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: Orangepizero3w
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native + ARM64 cross-compile + static analysis tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            build-essential gcc-aarch64-linux-gnu cppcheck device-tree-compiler python3
+
+      - name: Static analysis (cppcheck C11 strict)
+        run: |
+          cppcheck --enable=all --inconclusive --std=c11 --error-exitcode=1 \
+            --suppress=missingIncludeSystem --suppress=unusedFunction \
+            -Itcp -Ihmi_lvgl/inc -Ihmi_lvgl/ui \
+            tcp/server_tcp.c tcp/sensor_diag.c tcp/ce224_hmac.c tcp/test_tcp_unit.c \
+            hmi_lvgl/tests/test_shm_layout.c
+
+      - name: Build & run C11 unit tests under ASan + UBSan (x86_64 host)
+        run: |
+          make -C tcp asan
+          make -C hmi_lvgl asan
+
+      - name: Cross-compile ce224_tcp_server & ABI verifier for ARM64 (Allwinner A733)
+        run: |
+          make -C tcp CC=aarch64-linux-gnu-gcc clean all
+          aarch64-linux-gnu-gcc -std=c11 -D_GNU_SOURCE \
+            -Wall -Wextra -Werror -Wconversion -Wshadow -O2 \
+            -Ihmi_lvgl/inc hmi_lvgl/tests/test_shm_layout.c -o /tmp/test_shm_arm64
+          file tcp/ce224_tcp_server /tmp/test_shm_arm64
+
+      - name: Compile Device Tree Overlays (.dts -> .dtbo)
+        run: |
+          make -C dts all
+          ls -lh dts/*.dtbo
+
+      - name: Validate Python syntax & unit-test Database_manager (zero 2s Flash wear, atomic chart CRC32)
+        run: |
+          python3 -m py_compile Database_manager.py test_ce224_hmi.py test_team_integration.py manual_verify_after_reboot.py
+          python3 test_ce224_hmi.py --unit-only
+
+  cd-deploy-board:
+    name: Deploy to Orange Pi Zero 3W (Self-Hosted LAN Runner / SSH)
+    needs: ci-quality-and-tests
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_board == 'true'
+    runs-on: [ self-hosted, linux ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH key from GitHub Secrets
+        env:
+          BOARD_SSH_KEY: ${{ secrets.OPI_SSH_KEY }}
+          BOARD_HOST: ${{ secrets.OPI_BOARD_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$BOARD_SSH_KEY" > ~/.ssh/id_ce224
+          chmod 600 ~/.ssh/id_ce224
+          export RSYNC_RSH="ssh -i ~/.ssh/id_ce224 -o StrictHostKeyChecking=accept-new"
+          bash Orangepizero3w/deploy/deploy_board.sh "${BOARD_HOST:-orangepi@10.74.9.1}"

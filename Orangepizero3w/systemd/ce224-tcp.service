@@ -1,0 +1,119 @@
+# ==============================================================================
+# FILE: ce224-tcp.service (cài tại /etc/systemd/system/ce224-tcp.service)
+# VAI TRÒ: Dịch vụ lõi tầng Gateway TCP/UDP của hệ thống tưới thông minh CE224 v2.
+#   - Lắng nghe gói telemetry từ các node ESP32 (kèm kiểm tra HMAC-SHA256).
+#   - Đóng vai trò tiến trình GHI DUY NHẤT (Single-Writer) cập nhật vùng nhớ
+#     chia sẻ POSIX Shared Memory (/dev/shm) dùng C11 Atomic Seqlock.
+#   - Mở Unix Domain Socket điều khiển trực tiếp `/run/ce224/ctrl.sock` (Direct
+#     Control Plane) để HMI LVGL và Web Flask gửi lệnh bật/tắt bơm tức thì.
+#
+# LỆNH QUẢN TRỊ & CHẨN ĐOÁN NHANH TRÊN BOARD:
+#   - Xem trạng thái : sudo systemctl status ce224-tcp.service
+#   - Xem log trực tiếp: journalctl -u ce224-tcp.service -f
+#   - Chấm điểm bảo mật sandbox: systemd-analyze security ce224-tcp.service
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# PHẦN [Unit]: Mô tả dịch vụ và thứ tự khởi động (ordering/dependencies)
+# ------------------------------------------------------------------------------
+[Unit]
+# Chuỗi mô tả ngắn hiển thị khi chạy `systemctl status` và trong log khởi động
+Description=CE224 v2 Edge TCP/UDP Gateway (Single-Writer C11 Atomic SHM + Direct Control Plane)
+# Đảm bảo chỉ khởi chạy SAU KHI hệ thống tệp cục bộ đã mount xong và ngăn xếp
+# mạng cơ bản đã sẵn sàng (After= chỉ quy định thứ tự, không tạo phụ thuộc cứng)
+After=local-fs.target network.target
+# Phụ thuộc mềm (soft dependency): khuyến khích chờ mạng đạt trạng thái online
+# (đã có IP); nếu mất Wi-Fi/LAN lúc boot thì service vẫn khởi chạy thay vì lỗi cứng
+Wants=network-online.target
+
+# ------------------------------------------------------------------------------
+# PHẦN [Service]: Vòng đời tiến trình, Watchdog, tài khoản chạy và CIS Hardening
+# ------------------------------------------------------------------------------
+[Service]
+# Giao thức thông báo sẵn sàng: tiến trình C tự gọi `sd_notify("READY=1")` sau
+# khi đã bind xong socket TCP/UDP, SHM và `ctrl.sock`; nhờ đó các service đứng
+# sau (`ce224-db`, `ce224-hmi`, `ce224-web`) mới chạy đúng lúc, tránh race condition
+Type=notify
+# Kích hoạt Software Watchdog 30 giây: tiến trình phải gửi nhịp tim `WATCHDOG=1`
+# định kỳ (< 30s); nếu bị treo (deadlock/vòng lặp vô hạn) quá 30s, systemd sẽ
+# tự động gửi SIGABRT kết thúc tiến trình treo và khởi động lại
+WatchdogSec=30
+# Chạy bằng tài khoản hệ thống không đặc quyền `ce224` (tuyệt đối không chạy root)
+# theo nguyên tắc đặc quyền tối thiểu (Principle of Least Privilege)
+User=ce224
+# Nhóm chính `ce224`, dùng chung quyền truy cập socket và thư mục với các service CE224
+Group=ce224
+# Mặt nạ phân quyền tạo file mặc định (0027 -> file tối đa 0640, thư mục 0750):
+# chủ `ce224` đọc/ghi, cùng nhóm `ce224` chỉ đọc, người dùng khác không có quyền gì
+UMask=0027
+# Yêu cầu systemd tự tạo thư mục runtime tạm trên RAM tại `/run/ce224` (tmpfs)
+# thuộc sở hữu `ce224:ce224` trước khi thực thi ExecStart
+RuntimeDirectory=ce224
+# Quyền truy cập thư mục `/run/ce224` là `0750` (rwxr-x---): chỉ `ce224` được tạo/xóa
+# socket bên trong, thành viên nhóm `ce224` được truy cập, người ngoài bị chặn
+RuntimeDirectoryMode=0750
+# CỰC KỲ QUAN TRỌNG: Giữ nguyên thư mục `/run/ce224` khi service này restart,
+# tránh việc systemd xóa sạch thư mục làm mất socket (`db.sock`) hoặc file biểu đồ
+# của 3 service CE224 còn lại đang dùng chung `/run/ce224`
+RuntimeDirectoryPreserve=yes
+# Đặt thư mục làm việc hiện tại (Current Working Directory) của tiến trình
+WorkingDirectory=/opt/ce224/tcp
+# Nạp biến môi trường từ file cấu hình (ví dụ CE224_AUTH_MODE=compat|strict).
+# Tiền tố dấu `-` nghĩa là TÙY CHỌN: nếu file không tồn tại, service vẫn chạy bình thường
+EnvironmentFile=-/etc/ce224/ce224.env
+# Lệnh tuyệt đối khởi chạy file nhị phân C của máy chủ Gateway TCP/UDP
+ExecStart=/opt/ce224/tcp/ce224_tcp_server
+# Tự động khởi động lại trong mọi trường hợp tiến trình thoát (dù crash, watchdog
+# timeout hay thoát mã 0), ngoại trừ khi quản trị viên chủ động `systemctl stop`
+Restart=always
+# Chờ 2 giây trước mỗi lần tự restart để tránh vòng lặp crash liên tục làm nghẽn CPU/log
+RestartSec=2
+# Chuyển toàn bộ luồng xuất chuẩn (stdout) vào hệ thống log tập trung systemd-journald
+StandardOutput=journal
+# Chuyển toàn bộ luồng báo lỗi chuẩn (stderr) vào systemd-journald
+StandardError=journal
+
+# CIS Linux Benchmark / Systemd Sandboxing Hardening
+# Cấm tiến trình (và mọi tiến trình con) nâng đặc quyền qua bit SUID/SGID hoặc
+# file capabilities — lớp phòng thủ chặn lỗ hổng leo thang đặc quyền (Privilege Escalation)
+NoNewPrivileges=yes
+# Mức bảo vệ hệ thống tệp chặt nhất: mount TOÀN BỘ cây thư mục `/` thành chỉ đọc
+# (Read-Only) trong mount namespace của service, ngoại trừ vùng mở ở ReadWritePaths=
+ProtectSystem=strict
+# Ẩn hoàn toàn `/home`, `/root` và `/run/user` khỏi tầm nhìn của service, ngăn rò rỉ
+# khóa SSH hoặc dữ liệu cá nhân của tài khoản `orangepi` nếu dịch vụ mạng bị tấn công
+ProtectHome=yes
+# Cấp không gian `/tmp` và `/var/tmp` cô lập riêng cho tiến trình, chống tấn công
+# chiếm đoạt/đánh tráo file tạm (symlink/TOCTOU attack) giữa các tiến trình khác nhau
+PrivateTmp=yes
+# Đặt `/proc/sys` và `/sys` thành chỉ đọc, cấm tiến trình sửa tham số kernel (sysctl)
+ProtectKernelTunables=yes
+# Cấm tiến trình nạp (insmod/modprobe) hoặc gỡ kernel module (`.ko`)
+ProtectKernelModules=yes
+# Đặt cây cgroups (`/sys/fs/cgroup`) thành chỉ đọc, ngăn tiến trình tự thoát giới hạn RAM/CPU
+ProtectControlGroups=yes
+# Cấm tạo mới các file hoặc thư mục có gắn bit đặc biệt SUID/SGID
+RestrictSUIDSGID=yes
+# Khóa execution domain (syscall `personality()`) về kiến trúc gốc của hệ điều hành,
+# ngăn kẻ tấn công lợi dụng chế độ tương thích ABI cũ để né cơ chế bảo vệ bộ nhớ
+LockPersonality=yes
+# Mở ngoại lệ quyền GHI duy nhất cho 2 vùng trên RAM (hoàn toàn KHÔNG ghi xuống thẻ SD):
+#   - `/run/ce224`: tạo và phục vụ socket điều khiển `/run/ce224/ctrl.sock`
+#   - `/dev/shm`  : tạo và cập nhật POSIX Shared Memory telemetry (Single-Writer)
+ReadWritePaths=/run/ce224 /dev/shm
+# Chỉ cho phép ĐỌC khóa bí mật/cấu hình (`/etc/ce224`) và mã thực thi (`/opt/ce224`),
+# chống bị mã độc ghi đè binary hoặc sửa cấu hình xác thực
+ReadOnlyPaths=/etc/ce224 /opt/ce224
+# Giới hạn cứng RAM (cgroup v2 `memory.max`) tối đa 64 MB; nếu có rò rỉ bộ nhớ,
+# OOM Killer chỉ xử lý riêng service này, bảo vệ toàn bộ board không bị treo cứng
+MemoryMax=64M
+# Giới hạn định mức CPU tối đa 50% của 1 nhân CPU, ngăn tình trạng bão gói mạng
+# (packet flood) hoặc lỗi vòng lặp chiếm trọn 100% CPU của các service khác
+CPUQuota=50%
+
+# ------------------------------------------------------------------------------
+# PHẦN [Install]: Cấu hình tự động kích hoạt cùng hệ thống khi `systemctl enable`
+# ------------------------------------------------------------------------------
+[Install]
+# Tự động khởi chạy ở chế độ đa người dùng chuẩn lúc boot (không cần giao diện desktop)
+WantedBy=multi-user.target

@@ -1,0 +1,151 @@
+Cảm biến LM393(analog):
+
+uint32_t adc_val = 0;
+float voltage = 0;
+float temperature = 0;
+
+while (1) {
+    // 1. Kích hoạt bộ ADC bắt đầu chuyển đổi điện áp sang số
+    HAL_ADC_Start(&hadc1);
+
+    // 2. Chờ cho bộ ADC chuyển đổi xong (Timeout là 10 mili-giây)
+    if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK) {
+        // 3. Đọc giá trị số (Digital) từ thanh ghi ADC (giá trị từ 0 đến 4095)
+        adc_val = HAL_ADC_GetValue(&hadc1);
+
+        // 4. Tính toán điện áp thực tế (Volt) dựa vào công thức chuẩn 12-bit
+        // Điện áp = Giá trị ADC * (Vref / 4096)
+        voltage = adc_val * (3.3f / 4096.0f);
+
+        // 5. Đổi từ Điện áp sang Nhiệt độ theo quy luật của LM35 (10mV = 0.01V ứng với 1 độ C)
+        // Nhiệt độ = Điện áp / 0.01 = Điện áp * 100
+        temperature = voltage * 100.0f;
+    }
+
+    // 6. Dừng bộ ADC để tiết kiệm điện năng cho chip
+    HAL_ADC_Stop(&hadc1);
+
+    HAL_Delay(1000); // Cứ 1 giây đọc nhiệt độ một lần
+}
+
+giải thích:
+
+Cảm biến DHT22(Digtal):
+
+
+Bước 3.1: Hàm tạo trễ microgiây (Delay Microseconds)
+
+Hàm HAL_Delay() mặc định chỉ trễ được mili giây (ms), nên ta phải tự viết hàm trễ microgiây bằng Timer:
+c
+void delay_us(uint16_t us) {
+    __HAL_TIM_SET_COUNTER(&htim2, 0);  // Đặt lại đếm Timer về 0
+    HAL_TIM_Base_Start(&htim2);        // Khởi động Timer
+    while (__HAL_TIM_GET_COUNTER(&htim2) < us); // Đợi cho đến khi đủ số us
+    HAL_TIM_Base_Stop(&htim2);         // Dừng Timer
+}
+Use code with caution.
+
+Bước 3.2: Hàm chuyển đổi hướng chân GPIO linh hoạt
+
+c
+void Set_Pin_Output(GPIO_TypeDef *GPIOx, uint16_t Pin) {
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+    GPIO_InitStruct.Pin = Pin;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP; // Push-Pull
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(GPIOx, &GPIO_InitStruct);
+}
+
+void Set_Pin_Input(GPIO_TypeDef *GPIOx, uint16_t Pin) {
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+    GPIO_InitStruct.Pin = Pin;
+    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(GPIOx, &GPIO_InitStruct);
+}
+Use code with caution.
+
+Bước 3.3: Hàm đọc dữ liệu từ DHT22.c
+
+uint8_t Rh_byte1, Rh_byte2, Temp_byte1, Temp_byte2;
+uint16_t SUM;
+float Humidity = 0xFF, Temperature = 0xFF;
+
+uint8_t DHT22_Start(void) {
+    uint8_t Response = 0;
+    Set_Pin_Output(GPIOA, GPIO_PIN_1);   // Chuyển PA1 thành Output
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET); // Kéo xuống LOW
+    HAL_Delay(18);                       // Đợi 18 mili-giây
+
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);   // Kéo lên HIGH
+    delay_us(30);                        // Đợi 30 micro-giây
+
+    Set_Pin_Input(GPIOA, GPIO_PIN_1);    // Chuyển PA1 thành Input để đọc phản hồi
+    delay_us(40);
+
+    if (!(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1))) { // Nếu chân bị kéo xuống LOW
+        delay_us(80);
+        if ((HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1))) Response = 1; // Lên HIGH -> OK
+        else Response = -1; 
+    }
+    
+    // Đợi cho đến khi chân DATA hết mức HIGH phản hồi để vào trạng thái truyền dữ liệu
+    __HAL_TIM_SET_COUNTER(&htim2, 0);
+    HAL_TIM_Base_Start(&htim2);
+    while ((HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1)) && __HAL_TIM_GET_COUNTER(&htim2) < 100);
+    HAL_TIM_Base_Stop(&htim2);
+    
+    return Response;
+}
+
+uint8_t DHT22_Read(void) {
+    uint8_t i, j;
+    for (j = 0; j < 8; j++) {
+        // Đợi chân DATA lên HIGH
+        while (!(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1))); 
+        
+        delay_us(40); // Đợi qua mốc 40us (nếu bit 0 thì đã xuống LOW, bit 1 vẫn đang HIGH)
+        
+        if (!(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1))) {
+            i &= ~(1 << (7 - j));   // Nếu đã xuống LOW -> Ghi nhận bit 0
+        } else {
+            i |= (1 << (7 - j));    // Nếu vẫn là HIGH -> Ghi nhận bit 1
+        }
+        
+        // Đợi cho đến khi chân DATA xuống mức LOW trở lại để chuẩn bị bit tiếp theo
+        __HAL_TIM_SET_COUNTER(&htim2, 0);
+        HAL_TIM_Base_Start(&htim2);
+        while ((HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1)) && __HAL_TIM_GET_COUNTER(&htim2) < 100);
+        HAL_TIM_Base_Stop(&htim2);
+    }
+    return i;
+}
+Use code with caution.
+
+Bước 3.4: Thực thi trong vòng lặp while(1) ở hàm main.c
+
+while (1) {
+    if (DHT22_Start() == 1) {
+        // Đọc liên tiếp 5 byte dữ liệu
+        Rh_byte1 = DHT22_Read();
+        Rh_byte2 = DHT22_Read();
+        Temp_byte1 = DHT22_Read();
+        Temp_byte2 = DHT22_Read();
+        SUM = DHT22_Read();
+
+        // Kiểm tra Checksum xem dữ liệu có bị nhiễu không
+        if (SUM == ((Rh_byte1 + Rh_byte2 + Temp_byte1 + Temp_byte2) & 0xFF)) {
+            // Tính toán Độ ẩm từ 2 byte nhận được
+            Humidity = ((Rh_byte1 << 8) | Rh_byte2) / 10.0;
+
+            // Tính toán Nhiệt độ (xử lý cả trường hợp nhiệt độ âm)
+            int16_t temp_raw = (Temp_byte1 << 8) | Temp_byte2;
+            if (temp_raw & 0x8000) { // Nếu bit cao nhất là 1 -> Nhiệt độ âm
+                Temperature = -(temp_raw & 0x7FFF) / 10.0;
+            } else {
+                Temperature = temp_raw / 10.0;
+            }
+        }
+    }
+    HAL_Delay(2000); // DHT22 cần tối thiểu 2 giây giữa 2 lần đọc liên tiếp
+}
